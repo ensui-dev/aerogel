@@ -12,7 +12,7 @@ enum {
     USB_EXIT_UNPLUG = 2,     /* VBUS gone */
     USB_EXIT_SUSPEND = 3,    /* host suspended after configuration */
     USB_EXIT_NO_HOST = 4,    /* no bus reset within ~3 s (charger) */
-    USB_EXIT_IO = 5,         /* USB transfer failed */
+    USB_EXIT_IO = 5,         /* USB transfer failed (USB DAC; MSC rides it out) */
     USB_EXIT_USER = 6,       /* user_exit() returned nonzero */
     USB_EXIT_BUSY = 7,       /* the scratch region is taken */
 };
@@ -31,7 +31,11 @@ int usb_host_seen(void);
 void usb_dwc2_stop(void);
 
 /* Last session: [7:0] last SCSI opcode, [15:8] last START STOP byte 4,
- * [19:16] GINTSTS bits 10..13 ever seen (early suspend, suspend, reset, enum). */
+ * [19:16] GINTSTS bits 10..13 ever seen (early suspend, suspend, reset, enum),
+ * [23:20] what a READ(10) data phase survived: 20 bus reset (command dropped,
+ * the host re-sends it), 21 VBUS dip under 20 ms (ignored), 22 host stopped
+ * reading (bulk-in stalled, CSW status 1), 23 host reset the bulk-in pipe or
+ * the BOT. */
 extern uint32_t usb_msc_diag;
 
 #define USB_MAX_LUNS 2
