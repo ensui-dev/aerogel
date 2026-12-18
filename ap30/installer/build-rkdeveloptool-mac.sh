@@ -9,6 +9,14 @@
 # can wedge the player's boot loader: never use an unpatched build (or
 # Homebrew's own "rkdeveloptool" formula) with the installer.
 set -euo pipefail
+# The upstream commit this script builds, so every Mac build is the same
+# source the patch was checked against. Keep it in step with
+# RKDEVELOPTOOL.txt and docs/ap30/Building.md.
+# 304f073 = upstream master since 2025-03-07 ("Merge pull request #106"),
+# so it is what this script built when it was added (HEAD, unpinned).
+RKDEV_COMMIT="304f073752fd25c854e1bcf05d8e7f925b1f4e14"
+[[ "$RKDEV_COMMIT" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "RKDEV_COMMIT in $0 is not set to an upstream commit (40 hex digits)" >&2; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/rkdeveloptool"
 # The patch: next to this script (release zip) or in the source tree.
@@ -23,8 +31,10 @@ brew install libusb autoconf automake libtool pkg-config
 
 SRC="$(mktemp -d)/rkdeveloptool"
 trap 'rm -rf "$(dirname "$SRC")"' EXIT
-git clone --depth 1 https://github.com/rockchip-linux/rkdeveloptool.git "$SRC"
+git clone https://github.com/rockchip-linux/rkdeveloptool.git "$SRC"
 cd "$SRC"
+git -c advice.detachedHead=false checkout --quiet "$RKDEV_COMMIT"
+[ "$(git rev-parse HEAD)" = "$RKDEV_COMMIT" ] || { echo "checkout of $RKDEV_COMMIT failed" >&2; exit 1; }
 bash "$PATCH"
 autoreconf -i
 # Upstream builds with -Werror; Apple clang flags its two variable-length

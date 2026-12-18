@@ -1,6 +1,8 @@
 #!/bin/bash
 # Double-click in Finder to start the Aerogel installer (macOS).
-# The first time, macOS may refuse to open it: right-click > Open, or run
+# The first time, macOS may refuse to open it. On macOS 15 (Sequoia) and
+# later: System Settings > Privacy & Security > Open Anyway. On older macOS:
+# right-click > Open. Or run
 #   bash Install-Aerogel.command
 # in Terminal. It needs python3 (macOS offers to install the Command Line
 # Tools the first time python3 is used).

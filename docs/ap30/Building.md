@@ -112,6 +112,7 @@ Build it on Windows in MSYS2 UCRT64:
 pacman -S git autoconf automake libtool pkgconf mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libusb
 git clone https://github.com/rockchip-linux/rkdeveloptool.git
 cd rkdeveloptool
+git checkout <commit>   # the RKDEV_COMMIT in ap30/installer/build-rkdeveloptool-mac.sh
 bash /path/to/aerogel/tools/patch-rkdeveloptool-echo-mini.sh
 autoreconf -i && ./configure && make
 # ship rkdeveloptool.exe with libusb-1.0.dll, libstdc++-6.dll,
@@ -119,6 +120,8 @@ autoreconf -i && ./configure && make
 ```
 
 Linux and macOS builds work the same way (`libusb-1.0-0-dev` / `brew install libusb`).
+Build from the pinned commit, and note it in `ap30/installer/RKDEVELOPTOOL.txt`
+when you ship a new `rkdeveloptool.exe`, so every build can be traced to its source.
 
 ## Manual install (Linux / macOS / advanced)
 

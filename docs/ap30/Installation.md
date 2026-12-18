@@ -162,9 +162,11 @@ image and SD card step), as a Terminal script: `Install-Aerogel.command` and
    It installs libusb and the build tools with Homebrew, downloads
    rkdeveloptool, applies the patch and puts the program in
    `rkdeveloptool/rkdeveloptool` next to the installer.
-2. **Start the installer:** double-click `Install-Aerogel.command` (the first
-   time: right-click → Open), or run `python3 install-aerogel.py` in
-   Terminal. Choose **1. Install or update Aerogel**.
+2. **Start the installer:** double-click `Install-Aerogel.command`, or run
+   `python3 install-aerogel.py` in Terminal. Choose **1. Install or update
+   Aerogel**. If macOS refuses to open the script the first time: on macOS 15
+   (Sequoia) and later, open **System Settings → Privacy & Security** and click
+   **Open Anyway**; on older macOS, right-click it and choose **Open**.
 3. Follow steps 3, 5, 6 and 7 above. A Mac needs no driver (step 4) and plays
    no sound when the player enters recovery mode: keep holding RIGHT until the
    installer says *Player found*.

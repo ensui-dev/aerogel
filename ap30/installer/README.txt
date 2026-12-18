@@ -35,9 +35,11 @@ QUICK START (macOS)
 2. One time: build the USB tool. With Homebrew (https://brew.sh) installed,
    open Terminal in this folder and run
       bash build-rkdeveloptool-mac.sh
-3. Double-click Install-Aerogel.command (first time: right-click > Open)
-   and choose 1. Install or update Aerogel. No driver is needed; keep
-   holding RIGHT until the installer says "Player found".
+3. Double-click Install-Aerogel.command and choose 1. Install or update
+   Aerogel. If macOS refuses to open it the first time: on macOS 15 and
+   later, System Settings > Privacy & Security > Open Anyway; on older
+   macOS, right-click > Open. No driver is needed; keep holding RIGHT
+   until the installer says "Player found".
 4. The SD card step works as on Windows (the card shows up in Finder).
 
 

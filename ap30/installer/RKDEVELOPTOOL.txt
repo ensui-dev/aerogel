@@ -1,13 +1,21 @@
-rkdeveloptool (Windows build)
-=============================
+rkdeveloptool
+=============
 
 rkdeveloptool.exe talks to Rockchip chips in maskrom mode over USB.
 The Aerogel installer uses only these commands: ld, td, rl (read), wl (write).
 
 Source: https://github.com/rockchip-linux/rkdeveloptool  (GNU GPL v2.0)
 Patched with tools/patch-rkdeveloptool-echo-mini.sh from
-https://github.com/mime-r/aerogel (finite USB timeout, 32-sector transfers),
-built with MSYS2 UCRT64. Build steps: docs/ap30/Building.md in that repository.
+https://github.com/mime-r/aerogel (finite USB timeout, 32-sector transfers).
+Build steps: docs/ap30/Building.md in that repository.
+
+Upstream commit:
+  Windows (rkdeveloptool.exe, built with MSYS2 UCRT64): not recorded for the
+    current build (it reports "rkdeveloptool ver 1.32"). Record the commit
+    here the next time it is rebuilt.
+  macOS (built on your Mac by build-rkdeveloptool-mac.sh): 304f073752fd
+    (upstream master since 2025-03-07), pinned in that script (RKDEV_COMMIT);
+    the build writes it to SOURCE-COMMIT.txt next to the program.
 
 Bundled runtime DLLs:
   libusb-1.0.dll         libusb (GNU LGPL v2.1), https://libusb.info
