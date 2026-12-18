@@ -374,8 +374,9 @@ static void cat_ensure_visible(unsigned total)
 
 /* A-Z picker result: the first entry starting with letter c ('#' = the
  * first entry). Name lists: a scan in RAM ("Undefined" sorts first, so it is
- * skipped); All Songs: a binary search (sorted by title, one record read per
- * probe). Other song lists are in album / track order: no picker there. */
+ * skipped, in an artist's albums after "All songs" too); All Songs: a binary
+ * search (sorted by title, one record read per probe). Other song lists are
+ * in album / track order: no picker there. */
 static int cat_first(unsigned i)
 {
     char b[8];
@@ -394,9 +395,9 @@ static void cat_jump(int c)
     unsigned total = cat_total(), lo = ALBUMS ? 1u : 0u, hi = total;
     char b[12];
 
-    if (!SONGS && !ALBUMS && total &&
-        strcmp(cat_label(0, b, sizeof b), "Undefined") == 0)
-        lo = 1u;
+    if (!SONGS && lo < total &&
+        strcmp(cat_label((int)lo, b, sizeof b), "Undefined") == 0)
+        lo++;
     if (c != '#') {
         if (SONGS) {
             while (lo < hi) {
@@ -440,7 +441,9 @@ static void cat_handle_event(const input_event_t *ev)
         return;                       /* listings act on PRESS/REPEAT only */
 
     if (key == KEY_LEFT || key == KEY_RIGHT) {   /* page up / down */
-        if (total != 0u) {
+        /* Page mode only: in Open mode a Left that isn't for the picker
+         * (an unsorted song list) does nothing, as on every other list. */
+        if (total != 0u && settings_screen_get()->lr_page) {
             s_cat.cursor = list_page_jump(s_cat.cursor, (int)total, cat_page(),
                                           key == KEY_RIGHT ? 1 : -1);
             cat_ensure_visible(total);
