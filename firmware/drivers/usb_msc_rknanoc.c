@@ -427,6 +427,24 @@ stall:
     DOEPCTL(0) |= EP_STALL;
 }
 
+/* The bus went idle after configuration: the PC went to sleep, or the
+ * cable is coming out. A pulled cable can idle the bus while VBUS still
+ * reads high (device test: a cable pulled mid-write ended as "PC went to
+ * sleep"), so give VBUS up to 500 ms to go before calling it a suspend.
+ * It counts as gone after 20 ms low in a row: one low sample is a dip. */
+static int idle_exit(void)
+{
+    int low = 0;
+
+    for (int i = 0; i < 500; i++) {
+        low = usb_cable() ? 0 : low + 1;
+        if (low >= 20)
+            return USB_EXIT_UNPLUG;
+        rk_delay_us(1000);
+    }
+    return USB_EXIT_SUSPEND;
+}
+
 static void poll(void)
 {
     uint32_t gi = OTG(GINTSTS);
@@ -455,7 +473,7 @@ static void poll(void)
     if (gi & INT_SUSP) {
         OTG(GINTSTS) = INT_SUSP;
         if (s.configured)
-            s.exit = USB_EXIT_SUSPEND;
+            s.exit = idle_exit();
     }
     if (s.setup_pending) {
         s.setup_pending = 0;
@@ -606,6 +624,11 @@ static void scsi(const uint32_t *cbw, const usb_lun_t *u, uint32_t *rd, uint32_t
     case 0x1B:                                       /* START STOP UNIT */
         usb_msc_diag = (usb_msc_diag & ~0xFF00u) | (uint32_t)cb[4] << 8;
         csw(tag, 0, 0);
+        /* LoEj only (Windows' eject, eject(1)), as in v1.6.0. A STOP without
+         * LoEj is not an eject: a host may send it to idle a disk it
+         * thinks spins (macOS disk sleep) and expects the volume back on
+         * the next command. So `udisksctl power-off` (STOP, then the port
+         * disabled) leaves the session open until the cable comes out. */
         if (cb[4] & 2u)
             s.exit = USB_EXIT_EJECT;
         return;
