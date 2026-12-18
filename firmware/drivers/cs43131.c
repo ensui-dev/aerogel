@@ -119,12 +119,31 @@ static void i2c_stop(void)
     I2C_CON = 0;                            /* ref parks the module here  */
 }
 
+/* After a failed transaction (NAK or timeout). On the AP30 a NAK leaves the
+ * I2C controller wedged until the block's soft reset (measured on the
+ * device: a NAK, then a TIMEOUT on the next transfer; with a soft reset
+ * after the NAK the next read works first time). Same reset pulse as configure(), then park the block and write
+ * the bus speed back in case the reset cleared it. Fixed length, no
+ * polling. */
+static void i2c_recover(void)
+{
+#ifdef BOARD_AP30
+    uint32_t div = I2C_CLKDIV;
+
+    cru_rst(R_I2C1_SRST, 1);
+    cru_rst(R_I2C1_SRST, 0);
+    I2C_CON = 0;
+    I2C_CLKDIV = div;
+#endif
+}
+
 /* ---- Non-blocking volume write (polled USB DAC loop) ----------------------
  * A blocking volume step is ~1 ms of I2C at 100 kHz: at high speed that is
  * ~8 isochronous packets the poll loop never sees (audible click per step).
  * This runs the same transaction as a state machine, one register poll per
  * call: [addr][09 00 01][INCR][vol B][vol A] (MAP auto-increments B -> A). */
-static uint8_t s_av_state;          /* 0 idle, 1 START, 2 data, 3 STOP     */
+static uint8_t s_av_state;          /* 0 idle, 1 START, 2 data, 3 STOP,
+                                     * 4 STOP after a NAK / timeout         */
 static uint8_t s_av_val;
 static uint32_t s_av_spins;
 
@@ -135,8 +154,8 @@ int dac_volume_async_poll(void)
     if (!s_av_state)
         return 0;
     ipd = I2C_IPD;
-    if (++s_av_spins > 400000u || ((ipd & I2C_NAK) && s_av_state != 3)) {
-        s_av_state = 3;                 /* give up: STOP and park           */
+    if (++s_av_spins > 400000u || ((ipd & I2C_NAK) && s_av_state < 3)) {
+        s_av_state = 4;                 /* give up: STOP, park, reset       */
         s_av_spins = 0;
         I2C_IPD = 0x7Fu;
         I2C_CON = I2C_CON_EN | I2C_CON_STOP;
@@ -165,9 +184,12 @@ int dac_volume_async_poll(void)
         }
         break;
     case 3:
+    case 4:
         if (ipd & I2C_STOP_DONE || s_av_spins > 100000u) {
             I2C_IPD = 0x7Fu;
             I2C_CON = 0;
+            if (s_av_state == 4)
+                i2c_recover();
             s_av_state = 0;
         }
         break;
@@ -213,8 +235,10 @@ static int i2c_write(uint8_t addr_w, const uint8_t *buf, unsigned n)
      * NAKs/times out -> the A00 B00 C00 scan (DFIU). */
     I2C_IPD = 0x7Fu;
     I2C_CON = I2C_CON_EN | I2C_CON_START | I2C_CON_MOD(I2C_MODE_TX);
-    if (i2c_wait(I2C_START_DONE, 400000) != DAC_OK)
+    if (i2c_wait(I2C_START_DONE, 400000) != DAC_OK) {
+        i2c_recover();
         return DAC_ERR_TIMEOUT;
+    }
     I2C_IPD = I2C_START_DONE;
     I2C_CON = I2C_CON_EN | I2C_CON_MOD(I2C_MODE_TX);
     for (i = 0; i < n; i++) {
@@ -232,6 +256,8 @@ static int i2c_write(uint8_t addr_w, const uint8_t *buf, unsigned n)
     I2C_MTXCNT = n + 1;
     rc = i2c_wait(I2C_MTX_DONE, 400000);
     i2c_stop();                        /* ref FUN_03055dcc tail: STOP + CON=0 */
+    if (rc != DAC_OK)
+        i2c_recover();
     return rc;
 }
 
@@ -274,6 +300,7 @@ static int i2c_read_map(uint8_t addr_w, uint32_t map24, uint8_t *out,
     I2C_CON = I2C_CON_EN | I2C_CON_MOD(I2C_MODE_TRX) | I2C_CON_START; /* 0x0B */
     if (i2c_wait(I2C_START_DONE, 400000) != DAC_OK) {
         i2c_stop();
+        i2c_recover();
         return DAC_ERR_TIMEOUT;
     }
     I2C_IPD = I2C_START_DONE;
@@ -283,6 +310,7 @@ static int i2c_read_map(uint8_t addr_w, uint32_t map24, uint8_t *out,
     I2C_MRXCNT = n;                          /* arms the receive           */
     if (i2c_wait(I2C_MRX_DONE, 400000) != DAC_OK) {
         i2c_stop();
+        i2c_recover();
         return DAC_ERR_TIMEOUT;
     }
     for (k = 0; k < n; k += 4u) {            /* RXFIFO words, byte j<<8*j  */
