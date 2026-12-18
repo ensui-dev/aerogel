@@ -38,6 +38,14 @@ typedef struct { char play[16]; int brightness; int screen_off_min; int auto_off
 #define SETTINGS_ERR_IO    (-3)  /* read or write failure */
 #define SETTINGS_ERR_FULL  (-4)  /* serialization buffer too small */
 
+/* Room for the whole serialized config + its NUL: the buffer size for every
+ * read and write of the file (settings_store.c, settings_fs.c save, the
+ * first-boot defaults in rechord_files.c). Every field at its maximum length
+ * comes to 759 B; tests/test_settings_store.c serializes exactly that case,
+ * so a new key or a longer field that no longer fits fails the test instead
+ * of being cut off on load. */
+#define SETTINGS_TEXT_MAX 768
+
 /* Read SETTINGS_PATH and fill *s. Unknown keys and malformed lines are
  * ignored. On any failure *s still holds defaults, so callers can always use
  * the struct. Returns SETTINGS_OK or an error code. */

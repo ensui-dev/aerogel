@@ -78,7 +78,7 @@ static const char k_eq_default[] =
 int rechord_files_init(void)
 {
     settings_t defaults;
-    char text[512];
+    char text[SETTINGS_TEXT_MAX];
     int r, len;
 
     /* The volume itself may be absent (no writer, not mounted): then there is

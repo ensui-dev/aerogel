@@ -20,14 +20,9 @@
 #include "settings.h"
 #include "fs.h"
 
-/* Longest config text read back (the keys live in the first lines). Sized
- * from the serializer's worst case: ~360 B of keys + theme_opts (96) + a 32-B
- * theme id, with room to spare. */
-#define CFG_READ_MAX 640
-
 int settings_load(settings_t *s)
 {
-    char buf[CFG_READ_MAX];
+    char buf[SETTINGS_TEXT_MAX];
     int got;
 
     if (s == 0)
@@ -44,7 +39,7 @@ int settings_load(settings_t *s)
 
 int settings_save(const settings_t *s)
 {
-    char text[768];
+    char text[SETTINGS_TEXT_MAX];
     int len;
 
     if (s == 0)

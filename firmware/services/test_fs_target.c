@@ -77,7 +77,7 @@ static void report(const char *tag, const char *path)
  * initializer does (rechord_files.c) on the device's internal volume. */
 static void create_phase(void)
 {
-    static char text[512];
+    static char text[SETTINGS_TEXT_MAX];
     static unsigned char buf[4096];
     settings_t d;
     int len, i;

@@ -132,6 +132,54 @@ int main(void)
     CHECK(settings_load(NULL) == SETTINGS_ERR_ARG);
     CHECK(settings_save(NULL) == SETTINGS_ERR_ARG);
 
+    /* 6. worst case: every field at its maximum length still fits
+     *    SETTINGS_TEXT_MAX on save and comes back unchanged on load. The keys
+     *    are taken from the serializer's own output, so a new key is covered
+     *    without editing this test: each int gets an 11-character value,
+     *    each text field a value longer than any field (cut to fit). */
+    {
+        static char keys[2048], text[8192], again[2048];
+        char *p = keys, *t = text;
+        const int pass_len[2] = { 11, 100 };
+        int pass;
+
+        settings_defaults(&want);
+        CHECK(settings_serialize_text(&want, keys, sizeof keys) > 0);
+        for (pass = 0; pass < 2; pass++) {
+            for (p = keys; *p != '\0'; p = strchr(p, '\n') + 1) {
+                const char *eq = strchr(p, '=');
+                int k;
+
+                if (*p == '#' || eq == NULL)
+                    continue;
+                memcpy(t, p, (size_t)(eq - p + 1));
+                t += eq - p + 1;
+                for (k = 0; k < pass_len[pass]; k++)
+                    *t++ = pass == 0 ? (k == 0 ? '-' : '1') : 'x';
+                *t++ = '\n';
+            }
+        }
+        *t = '\0';
+        CHECK(settings_parse_text(text, &want) == SETTINGS_OK);
+        CHECK(want.volume == -1111111111);
+        CHECK(strlen(want.theme_opts) == sizeof want.theme_opts - 1);
+        CHECK(strlen(want.lr) == sizeof want.lr - 1);
+
+        s_written_len = -1;
+        CHECK(settings_save(&want) == SETTINGS_OK);
+        printf("all fields at maximum: %ld of %d bytes\n", s_written_len,
+               SETTINGS_TEXT_MAX);
+        CHECK(s_written_len > 0 && s_written_len < SETTINGS_TEXT_MAX);
+
+        memcpy(s_content, s_written, (size_t)s_written_len);
+        s_size = s_written_len;
+        s_present = 1;
+        CHECK(settings_load(&s) == SETTINGS_OK);
+        n = settings_serialize_text(&s, again, sizeof again);
+        CHECK(n == (int)s_written_len);
+        CHECK(n > 0 && memcmp(again, s_written, (size_t)n) == 0);
+    }
+
     if (s_failures == 0)
         printf("test_settings_store: %d checks, OK\n", s_checks);
     else

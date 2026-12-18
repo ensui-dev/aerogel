@@ -52,7 +52,7 @@ int settings_load(settings_t *s)
 
 int settings_save(const settings_t *s)
 {
-    char text[768];
+    char text[SETTINGS_TEXT_MAX];
     fs_file_t *f;
     int len;
     long wrote;
