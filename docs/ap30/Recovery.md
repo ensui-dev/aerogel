@@ -45,6 +45,16 @@ sectors, 28 MB) of the stock file you pick (v1.7.8 or v1.8.3), after you
 type `YES`. A backup of the current contents is
 saved first.
 
+Before it writes, it checks that the player is an AP30: firmware slot 1 must
+start with the header of an official AP30 firmware (HIFIYF26, HIFIYF05,
+v1.7.8 or v1.8.3, with or without Aerogel installed over it; an interrupted
+install or full rewrite keeps that header). Other players answer with the
+same USB ID in recovery mode, for example the Snowsky Echo Mini, and this
+check keeps the installer from writing AP30 firmware to them. If your AP30
+runs a stock version the installer does not know yet, run the full rewrite
+from the command line with `-Force` (Windows: `-Action RestoreFull -Force`)
+or `--force` (Mac: `restore-full --force`).
+
 ## Restoring a backup
 
 Every install, restore and backup saves the player's firmware slot as
@@ -54,6 +64,10 @@ back exactly:
 ```powershell
 .\Install-Aerogel.ps1 -Action RestoreBackup -BackupFile .\backups\ap30-fw1-stock-20261215-120000.bin
 ```
+
+On a Mac: `python3 install-aerogel.py restore-backup --backup backups/ap30-fw1-stock-20261215-120000.bin`.
+The same AP30 check applies to the player, and the backup must start with an
+AP30 firmware header too (`-Force` / `--force` overrides both).
 
 ## Getting out of recovery mode
 
@@ -86,4 +100,7 @@ Recovery mode has no screen output. To leave it:
 - write outside firmware slot 1;
 - write without reading the whole slot back first and saving a backup;
 - write over firmware it does not recognise, unless you ask for the full
-  rewrite and type `YES`.
+  rewrite and type `YES`;
+- do the full rewrite on a player that does not hold an AP30 firmware
+  header, unless you add `-Force` / `--force`;
+- let Ctrl+C stop a write half-way (it waits until the write is read back).

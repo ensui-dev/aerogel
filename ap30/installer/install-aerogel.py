@@ -21,7 +21,12 @@ Safety rules this script follows:
   * Before any write it reads the whole firmware area back and saves it in
     ./backups/ (about 28 MB).
   * It only writes when the player holds stock v1.7.8 / v1.8.3 (matching the
-    file given) or an earlier Aerogel. Anything else is refused.
+    file given), an earlier Aerogel, or one of these with sectors 1..0x30D
+    left half-written by an interrupted run. Anything else is refused.
+  * The full rewrites (restore-full, restore-backup) only write to a player
+    whose firmware slot 1 starts with a known AP30 firmware header, and only
+    a backup that starts with one (--force overrides this).
+  * Ctrl+C is held back while a write and its read-back run.
   * It writes 781 sectors of firmware slot 1 (LBA 1..0x30D) and reads them
     back to confirm. The second firmware slot, the music area and the SD card
     are never touched.
@@ -36,12 +41,14 @@ Usage:
   ./install-aerogel.py --help
 """
 import argparse
+import contextlib
 import datetime
 import glob
 import hashlib
 import os
 import plistlib
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -59,6 +66,25 @@ KNOWN = [
      "sha": "79D186F5F2FE60E46A3FF3A54F91221675FDFE2802654F7FAB8D046F12AABA55"},
 ]
 FILES_TEXT = "HIFIYF18.IMG (v1.7.8) or HIFIYF23.IMG (v1.8.3)"
+# SHA-256 of the first sector (the RKnanoFW header) of every official AP30
+# firmware file known. Firmware slot 1 starts with this sector after a stock
+# update, an Aerogel install (which writes from sector 1 on) and a full
+# rewrite, so it tells an AP30 from another player with the same Rockchip
+# loader USB ID (the Snowsky Echo Mini also shows up as 2207:262D).
+AP30_HEADERS = {
+    "8B3574C6A2C7A85081F4DA3A631358BAA19BA0EC2DCEE92B3BB824E7AB35494E": "HIFIYF26 (2026-07-23)",
+    "4BEFDC40F0CE7F0BEEC81D62BCEE277EE708C3650C12B67109846850DA098F43": "HIFIYF05 (2026-08-19)",
+    "D1ABCB919D0D5BE000139F6907E320004B8FEB3253C580BA8D4C2F8A30144132": "HIFIYF18 v1.7.8",
+    "677605D362E78DB86FBBE0BB7E84BE86BF746F53FE465E8F7B57B0A7936350F1": "HIFIYF23 v1.8.3",
+}
+# Sector of each header's copy (header.size / 512). A full rewrite cut in its
+# first chunk can leave sector 0 erased; the copy then still tells an AP30.
+AP30_HEADER_COPY_LBA = {
+    "8B3574C6A2C7A85081F4DA3A631358BAA19BA0EC2DCEE92B3BB824E7AB35494E": 55584,
+    "4BEFDC40F0CE7F0BEEC81D62BCEE277EE708C3650C12B67109846850DA098F43": 55776,
+    "D1ABCB919D0D5BE000139F6907E320004B8FEB3253C580BA8D4C2F8A30144132": 56448,
+    "677605D362E78DB86FBBE0BB7E84BE86BF746F53FE465E8F7B57B0A7936350F1": 56512,
+}
 FW1_SECTORS = 57344          # firmware slot 1 = IMG bytes 0 .. 57344*512
 RUN_BASE = 0x03050000        # module 0 run address
 STACK_TOP = 0x03004000       # first word of every Aerogel build
@@ -83,6 +109,7 @@ BACKUPS = os.path.join(HERE, "backups")
 IS_MAC = sys.platform == "darwin"
 
 ARGS = None                  # parsed command line
+SHIELD = False               # True while a write and its read-back run
 
 
 class Stop(Exception):
@@ -307,12 +334,22 @@ def get_range(fw1):
 
 def get_state(stock, live):
     """'stock', 'aerogel' (only module 0 and the module 1 lengths differ from
-    stock) or 'unknown'."""
+    stock), 'partial' (stock outside sectors FIRST_LBA..LAST_LBA, something
+    else inside: most likely a write that did not finish) or 'unknown'.
+    Install and Restore rewrite that whole range, so both may run on
+    'partial'. (A write cut off cleanly usually still reads as 'aerogel':
+    the stock module 0 also starts with STACK_TOP.)"""
     s = stock["bytes"]
     if len(live) != FW1_SECTORS * 512:
         return "unknown"
     if sha(live) == sha(s, 0, FW1_SECTORS * 512):
         return "stock"
+    # Outside the range Install and Restore write, every byte must be stock.
+    rng_end = (FIRST_LBA + COUNT) * 512
+    if (sha(live, 0, FIRST_LBA * 512) != sha(s, 0, FIRST_LBA * 512) or
+            sha(live, rng_end, FW1_SECTORS * 512 - rng_end) !=
+            sha(s, rng_end, FW1_SECTORS * 512 - rng_end)):
+        return "unknown"
     win_end = WIN_OFF + WIN_MAX
     parts = [(0, LEN_FIELD),
              (LEN_FIELD + 4, M1_CODE_LEN - LEN_FIELD - 4),
@@ -321,15 +358,36 @@ def get_state(stock, live):
              (win_end, FW1_SECTORS * 512 - win_end)]
     for off, n in parts:
         if sha(live, off, n) != sha(s, off, n):
-            return "unknown"
+            return "partial"
     # Module 1 lengths: stock (installs made by older installers) or both 0.
     m1_code, m1_data = u32(live, M1_CODE_LEN), u32(live, M1_DATA_LEN)
     m1_stock = m1_code == u32(s, M1_CODE_LEN) and m1_data == u32(s, M1_DATA_LEN)
     if not m1_stock and (m1_code != 0 or m1_data != 0):
-        return "unknown"
+        return "partial"
     if u32(live, WIN_OFF) != STACK_TOP or u32(live, stock["data_off"]) != STACK_TOP:
-        return "unknown"
+        return "partial"
     return "aerogel"
+
+
+def ap30_header(fw1):
+    """Which official AP30 firmware the first sector (or, if sector 0 is
+    damaged, that firmware's header copy) belongs to, or None."""
+    if len(fw1) < 512:
+        return None
+    hit = AP30_HEADERS.get(sha(fw1, 0, 512))
+    if hit:
+        return hit
+    for h, lba in AP30_HEADER_COPY_LBA.items():
+        if len(fw1) >= (lba + 1) * 512 and sha(fw1, lba * 512, 512) == h:
+            return AP30_HEADERS[h] + " (sector 0 damaged, found by its header copy)"
+    return None
+
+
+def say_partial(stock):
+    warn("Sectors %d..0x%X of firmware slot 1 hold neither stock v%s nor a complete Aerogel build, "
+         "most likely because an earlier write did not finish. Everything else is stock v%s. "
+         "Install or Restore writes these sectors again and repairs it."
+         % (FIRST_LBA, LAST_LBA, stock["ver"], stock["ver"]))
 
 
 # ---- player (maskrom) ---------------------------------------------------------
@@ -344,9 +402,11 @@ def test_tool():
 
 
 def rk(*a, timeout=600):
+    # While SHIELD is set, rkdeveloptool runs in its own session, so a Ctrl+C
+    # in the terminal (sent to the foreground process group) cannot reach it.
     try:
         r = subprocess.run([TOOL] + list(a), capture_output=True, text=True,
-                           timeout=timeout)
+                           timeout=timeout, start_new_session=SHIELD)
     except subprocess.TimeoutExpired:
         return "(rkdeveloptool timed out)"
     return (r.stdout or "") + (r.stderr or "")
@@ -393,16 +453,24 @@ def wait_player():
     good("Player found in maskrom mode.")
 
 
-def read_sectors(lba, count, name):
+def try_read_sectors(lba, count, name):
+    """The sectors, or None when the read fails."""
     os.makedirs(WORK, exist_ok=True)
     p = os.path.join(WORK, name)
     if os.path.exists(p):
         os.remove(p)
     rk("rl", str(lba), str(count), p)
     if not os.path.isfile(p) or os.path.getsize(p) != count * 512:
-        fail("reading %d sectors at 0x%X failed. Re-plug the cable (avoid USB hubs) and try again." % (count, lba))
+        return None
     with open(p, "rb") as f:
         return f.read()
+
+
+def read_sectors(lba, count, name):
+    b = try_read_sectors(lba, count, name)
+    if b is None:
+        fail("reading %d sectors at 0x%X failed. Re-plug the cable (avoid USB hubs) and try again." % (count, lba))
+    return b
 
 
 def read_fw1():
@@ -421,6 +489,42 @@ def save_backup(fw1, state):
     good("Backup saved: %s" % p)
 
 
+@contextlib.contextmanager
+def shielded():
+    """Ctrl+C cannot stop a write half-way: SIGINT is held back here and
+    rkdeveloptool runs in its own session (see rk)."""
+    global SHIELD
+    def held(signum, frame):
+        print()
+        warn("Ctrl+C is ignored until the write has been read back. Please wait.")
+    old = signal.signal(signal.SIGINT, held)
+    SHIELD = True
+    try:
+        yield
+    finally:
+        SHIELD = False
+        signal.signal(signal.SIGINT, old)
+
+
+def write_failed(out, why):
+    if out.strip():
+        print(out.strip())
+    print()
+    print(_c("31", "STOPPED: %s" % why))
+    print(_c("31", "Firmware slot 1 may now be only partly written. The boot loader and its"))
+    print(_c("31", "recovery mode are not affected, so this can always be repaired:"))
+    say("  - Do NOT start the player normally (a half-written firmware may not boot).")
+    say("  - If it dropped off USB: plug it in again and enter recovery mode the usual")
+    say("    way (hold D-pad RIGHT and POWER; on a player that does not react, keep")
+    say("    holding: a hardware reset comes after about 8 seconds).")
+    say("  - Run this installer again and choose the same action: it recognises the")
+    say("    half-written sectors and writes them again.")
+    say("  - If it still fails, use 'Restore stock firmware (full rewrite)', or write")
+    say("    back (restore-backup) the backup saved before the FIRST attempt. Backups")
+    say("    saved by later attempts hold the half-written slot: do not use those.")
+    raise Stop(why)
+
+
 def write_sectors(lba, data, what):
     if len(data) % 512:
         fail("internal: %s is not whole sectors" % what)
@@ -430,15 +534,13 @@ def write_sectors(lba, data, what):
     with open(p, "wb") as f:
         f.write(data)
     say("Writing %s: %d sectors at 0x%X... do not unplug" % (what, n, lba))
-    out = rk("wl", str(lba), p)
-    back = read_sectors(lba, n, "readback.bin")
+    with shielded():
+        out = rk("wl", str(lba), p)
+        back = try_read_sectors(lba, n, "readback.bin")
+    if back is None:
+        write_failed(out, "the write could not be read back (the player stopped answering).")
     if sha(back) != sha(data):
-        print(out)
-        print()
-        print(_c("31", "The read-back does not match. Do NOT restart the player."))
-        print(_c("31", "Run this installer again and choose the same action; if it keeps "
-                       "failing, use 'Restore stock firmware'."))
-        raise Stop("read-back mismatch")
+        write_failed(out, "the read-back does not match what was written.")
     good("Written and verified (read-back identical).")
 
 
@@ -471,6 +573,8 @@ def do_install():
         return
     if state == "stock":
         say("The player runs stock firmware v%s." % stock["ver"])
+    elif state == "partial":
+        say_partial(stock)
     else:
         say("The player runs another Aerogel build (on v%s); it will be updated." % stock["ver"])
     save_backup(live, state)
@@ -526,6 +630,8 @@ def do_restore():
         good("The player already runs stock firmware v%s. Nothing to write." % stock["ver"])
         show_restart()
         return
+    if state == "partial":
+        say_partial(stock)
     save_backup(live, state)
     if not confirm("Put stock firmware v%s back?" % stock["ver"]):
         say("Cancelled. Nothing was written.")
@@ -546,6 +652,17 @@ def do_restore_full(body, what):
         show_restart()
         return
     save_backup(live, "before-full-restore")
+    hdr = ap30_header(live)
+    if hdr:
+        say("Firmware slot 1 starts with the AP30 firmware header of %s." % hdr)
+    elif ARGS.force:
+        warn("Firmware slot 1 does not start with a known AP30 firmware header (--force given).")
+    else:
+        fail("firmware slot 1 of the connected player does not start with the header of any official "
+             "AP30 firmware this installer knows. Other players use the same Rockchip USB ID "
+             "(2207:262D), for example the Snowsky Echo Mini, so nothing is written. If you are sure "
+             "this is an AP30 (for example one running a newer stock version), run the full rewrite "
+             "again from the command line with --force.")
     warn("This rewrites the whole firmware slot 1 (57344 sectors) with %s." % what)
     warn("Use it only when the normal install/restore refuses. Your music and the SD card are not touched.")
     if not ARGS.yes and ask("Type YES to continue: ").strip() != "YES":
@@ -588,6 +705,8 @@ def do_check():
         return
     stock, state = sel
     say("Player firmware: %s (v%s)" % (state, stock["ver"]))
+    if state == "partial":
+        say_partial(stock)
     if prog is not None:
         same = sha(get_range(live)) == sha(get_range(new_fw1_image(stock, prog)))
         say("This Aerogel build installed: %s" % ("yes" if same else "no"))
@@ -740,6 +859,11 @@ def restore_backup():
         b = f.read()
     if len(b) != FW1_SECTORS * 512:
         fail("%s is not a firmware backup made by this installer (wrong size)" % ARGS.backup)
+    if ap30_header(b) is None:
+        if not ARGS.force:
+            fail("%s does not start with the header of any official AP30 firmware this installer "
+                 "knows, so it is not an AP30 firmware backup (use --force to write it anyway)." % ARGS.backup)
+        warn("%s does not start with a known AP30 firmware header (--force given)." % ARGS.backup)
     do_restore_full(b, "the backup %s" % ARGS.backup)
 
 
@@ -788,6 +912,9 @@ def main(argv=None):
     ap.add_argument("--backup", help="firmware backup to write back (restore-backup action)")
     ap.add_argument("--out", help="output folder (image action)")
     ap.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    ap.add_argument("--force", action="store_true",
+                    help="restore-full / restore-backup: write even when the player's firmware "
+                         "(or the backup) does not start with a known AP30 firmware header")
     ARGS = ap.parse_args(argv)
     try:
         r = ACTIONS[ARGS.action]()

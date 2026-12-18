@@ -16,7 +16,13 @@
     * Before any write it reads the whole firmware area back and saves it in
       .\backups\ (about 28 MB).
     * It only writes when the player holds stock v1.7.8 / v1.8.3 (matching
-      the file given) or an earlier Aerogel. Anything else is refused.
+      the file given), an earlier Aerogel, or one of these with sectors
+      1..0x30D left half-written by an interrupted run. Anything else is
+      refused.
+    * The full rewrites (RestoreFull, RestoreBackup) only write to a player
+      whose firmware slot 1 starts with a known AP30 firmware header, and
+      only a backup that starts with one (-Force overrides this).
+    * Ctrl+C is held back while a write and its read-back run.
     * It writes 781 sectors of firmware slot 1 (LBA 1..0x30D) and reads them
       back to confirm. The second firmware slot, the music area and the SD
       card are never touched.
@@ -38,7 +44,8 @@ param(
     [string]$SdDrive,         # e.g. E:  (SdCard action)
     [string]$BackupFile,      # RestoreBackup action
     [string]$OutDir,          # Image action
-    [switch]$Yes              # do not ask for confirmation
+    [switch]$Yes,             # do not ask for confirmation
+    [switch]$Force            # RestoreFull / RestoreBackup: write even without a known AP30 header
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
@@ -54,6 +61,25 @@ $KNOWN = @(
     @{ Ver = '1.8.3'; Name = 'HIFIYF23'; Sha = '79D186F5F2FE60E46A3FF3A54F91221675FDFE2802654F7FAB8D046F12AABA55' }
 )
 $FILES_TEXT  = 'HIFIYF18.IMG (v1.7.8) or HIFIYF23.IMG (v1.8.3)'
+# SHA-256 of the first sector (the RKnanoFW header) of every official AP30
+# firmware file known. Firmware slot 1 starts with this sector after a stock
+# update, an Aerogel install (which writes from sector 1 on) and a full
+# rewrite, so it tells an AP30 from another player with the same Rockchip
+# loader USB ID (the Snowsky Echo Mini also shows up as 2207:262D).
+$AP30_HEADERS = @{
+    '8B3574C6A2C7A85081F4DA3A631358BAA19BA0EC2DCEE92B3BB824E7AB35494E' = 'HIFIYF26 (2026-07-23)'
+    '4BEFDC40F0CE7F0BEEC81D62BCEE277EE708C3650C12B67109846850DA098F43' = 'HIFIYF05 (2026-08-19)'
+    'D1ABCB919D0D5BE000139F6907E320004B8FEB3253C580BA8D4C2F8A30144132' = 'HIFIYF18 v1.7.8'
+    '677605D362E78DB86FBBE0BB7E84BE86BF746F53FE465E8F7B57B0A7936350F1' = 'HIFIYF23 v1.8.3'
+}
+# Sector of each header's copy (header.size / 512). A full rewrite cut in its
+# first chunk can leave sector 0 erased; the copy then still tells an AP30.
+$AP30_HEADER_COPY_LBA = @{
+    '8B3574C6A2C7A85081F4DA3A631358BAA19BA0EC2DCEE92B3BB824E7AB35494E' = 55584
+    '4BEFDC40F0CE7F0BEEC81D62BCEE277EE708C3650C12B67109846850DA098F43' = 55776
+    'D1ABCB919D0D5BE000139F6907E320004B8FEB3253C580BA8D4C2F8A30144132' = 56448
+    '677605D362E78DB86FBBE0BB7E84BE86BF746F53FE465E8F7B57B0A7936350F1' = 56512
+}
 $FW1_SECTORS = 57344          # firmware slot 1 = IMG bytes 0 .. 57344*512
 $RUN_BASE    = 0x03050000     # module 0 run address
 $STACK_TOP   = 0x03004000     # first word of every Aerogel build
@@ -218,11 +244,21 @@ function New-Fw1Image($stock, [byte[]]$prog) {
 function Get-Range([byte[]]$fw1) { Slice $fw1 ($FIRST_LBA * 512) ($COUNT * 512) }
 
 # What the player holds: 'stock', 'aerogel' (only module 0 and the module 1
-# lengths differ from stock) or 'unknown'.
+# lengths differ from stock), 'partial' (stock outside sectors
+# FIRST_LBA..LAST_LBA, something else inside: most likely a write that did not
+# finish) or 'unknown'. Install and Restore rewrite that whole range, so both
+# may run on 'partial'. (A write cut off cleanly usually still reads as
+# 'aerogel': the stock module 0 also starts with STACK_TOP.)
 function Get-State($stock, [byte[]]$live) {
     $s = $stock.Bytes
     if ($live.Length -ne $FW1_SECTORS * 512) { return 'unknown' }
     if ((Get-Sha $live) -eq (Get-Sha $s 0 ($FW1_SECTORS * 512))) { return 'stock' }
+    # Outside the range Install and Restore write, every byte must be stock.
+    $rngEnd = ($FIRST_LBA + $COUNT) * 512
+    if ((Get-Sha $live 0 ($FIRST_LBA * 512)) -ne (Get-Sha $s 0 ($FIRST_LBA * 512)) -or
+        (Get-Sha $live $rngEnd ($FW1_SECTORS * 512 - $rngEnd)) -ne (Get-Sha $s $rngEnd ($FW1_SECTORS * 512 - $rngEnd))) {
+        return 'unknown'
+    }
     $winEnd = $WIN_OFF + $WIN_MAX
     $parts = @(@(0, $LEN_FIELD),
                @(($LEN_FIELD + 4), ($M1_CODE_LEN - $LEN_FIELD - 4)),
@@ -230,15 +266,36 @@ function Get-State($stock, [byte[]]$live) {
                @(($M1_DATA_LEN + 4), ($WIN_OFF - $M1_DATA_LEN - 4)),
                @($winEnd, ($FW1_SECTORS * 512 - $winEnd)))
     foreach ($p in $parts) {
-        if ((Get-Sha $live $p[0] $p[1]) -ne (Get-Sha $s $p[0] $p[1])) { return 'unknown' }
+        if ((Get-Sha $live $p[0] $p[1]) -ne (Get-Sha $s $p[0] $p[1])) { return 'partial' }
     }
     # Module 1 lengths: stock (installs made by older installers) or both 0.
     $m1Code = U32 $live $M1_CODE_LEN
     $m1Data = U32 $live $M1_DATA_LEN
     $m1Stock = ($m1Code -eq (U32 $s $M1_CODE_LEN)) -and ($m1Data -eq (U32 $s $M1_DATA_LEN))
-    if (-not $m1Stock -and ($m1Code -ne 0 -or $m1Data -ne 0)) { return 'unknown' }
-    if ((U32 $live $WIN_OFF) -ne $STACK_TOP -or (U32 $live $stock.DataOff) -ne $STACK_TOP) { return 'unknown' }
+    if (-not $m1Stock -and ($m1Code -ne 0 -or $m1Data -ne 0)) { return 'partial' }
+    if ((U32 $live $WIN_OFF) -ne $STACK_TOP -or (U32 $live $stock.DataOff) -ne $STACK_TOP) { return 'partial' }
     return 'aerogel'
+}
+
+# Which official AP30 firmware the first sector (or, if sector 0 is damaged,
+# that firmware's header copy) belongs to, or $null.
+function Get-Ap30Header([byte[]]$fw1) {
+    if ($fw1.Length -lt 512) { return $null }
+    $hit = $AP30_HEADERS[(Get-Sha $fw1 0 512)]
+    if ($hit) { return $hit }
+    foreach ($h in $AP30_HEADER_COPY_LBA.Keys) {
+        $lba = $AP30_HEADER_COPY_LBA[$h]
+        if ($fw1.Length -ge ($lba + 1) * 512 -and (Get-Sha $fw1 ($lba * 512) 512) -eq $h) {
+            return $AP30_HEADERS[$h] + ' (sector 0 damaged, found by its header copy)'
+        }
+    }
+    return $null
+}
+function Show-PartialNote($stock) {
+    $v = $stock.Ver
+    Warn ("Sectors $FIRST_LBA..$(Hex $LAST_LBA) of firmware slot 1 hold neither stock v$v nor a complete Aerogel build, " +
+          "most likely because an earlier write did not finish. Everything else is stock v$v. " +
+          "Install or Restore writes these sectors again and repairs it.")
 }
 
 # ---- player (maskrom) -------------------------------------------------------
@@ -296,15 +353,23 @@ function Wait-Player {
     if ($td -notmatch 'Test Device OK') { Fail "the player did not answer the test command: $td`nUnplug it, hold POWER 15 s, and enter maskrom again." }
     Good "Player found in maskrom mode."
 }
-function Read-Sectors([int]$lba, [int]$count, [string]$name) {
+# The sectors, or $null when the read fails.
+function Get-Sectors([int]$lba, [int]$count, [string]$name) {
     New-Item -ItemType Directory -Force $Work | Out-Null
     $p = Join-Path $Work $name
     Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue
+    # A file left from an earlier read must not pass as this read's result.
+    if (Test-Path -LiteralPath $p) { return $null }
     $null = Invoke-Rk @('rl', "$lba", "$count", $p)
-    if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -ne [long]$count * 512) {
+    if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -ne [long]$count * 512) { return $null }
+    return [IO.File]::ReadAllBytes($p)
+}
+function Read-Sectors([int]$lba, [int]$count, [string]$name) {
+    $b = Get-Sectors $lba $count $name
+    if ($null -eq $b) {
         Fail ("reading {0} sectors at {1} failed. Re-plug the cable (avoid USB hubs) and try again." -f $count, (Hex $lba))
     }
-    return [IO.File]::ReadAllBytes($p)
+    return $b
 }
 function Read-Fw1 {
     Say "Reading the player's firmware area (28 MB, about 20 s)..."
@@ -324,16 +389,43 @@ function Write-Sectors([int]$lba, [byte[]]$data, [string]$what) {
     $p = Join-Path $Work 'to-write.bin'
     [IO.File]::WriteAllBytes($p, $data)
     Say ("Writing {0}: {1} sectors at {2}... do not unplug" -f $what, $n, (Hex $lba))
-    $out = Invoke-Rk @('wl', "$lba", $p)
-    $back = Read-Sectors $lba $n 'readback.bin'
-    if ((Get-Sha $back) -ne (Get-Sha $data)) {
-        Write-Host $out
-        Write-Host ""
-        Write-Host "The read-back does not match. Do NOT restart the player." -ForegroundColor Red
-        Write-Host "Run this installer again and choose the same action; if it keeps failing, use 'Restore stock firmware'." -ForegroundColor Red
-        throw 'aerogel-stop'
+    # Ctrl+C cannot stop a write half-way: while the console treats Ctrl+C as
+    # input, it sends no Ctrl+C event to this script or to rkdeveloptool.
+    $ctrlC = $null
+    $out = ''
+    $back = $null
+    try { $ctrlC = [Console]::TreatControlCAsInput; [Console]::TreatControlCAsInput = $true } catch { }
+    try {
+        try { $out = Invoke-Rk @('wl', "$lba", $p) } catch { $out = "$_" }
+        try { $back = Get-Sectors $lba $n 'readback.bin' } catch { $back = $null }
+    } finally {
+        if ($null -ne $ctrlC) {
+            try {
+                [Console]::TreatControlCAsInput = $ctrlC
+                while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
+            } catch { }
+        }
     }
+    if ($null -eq $back) { Stop-WriteFailed $out 'the write could not be read back (the player stopped answering).' }
+    if ((Get-Sha $back) -ne (Get-Sha $data)) { Stop-WriteFailed $out 'the read-back does not match what was written.' }
     Good "Written and verified (read-back identical)."
+}
+function Stop-WriteFailed([string]$out, [string]$why) {
+    if ($out.Trim()) { Write-Host $out.Trim() }
+    Write-Host ""
+    Write-Host "STOPPED: $why" -ForegroundColor Red
+    Write-Host "Firmware slot 1 may now be only partly written. The boot loader and its" -ForegroundColor Red
+    Write-Host "recovery mode are not affected, so this can always be repaired:" -ForegroundColor Red
+    Say "  - Do NOT start the player normally (a half-written firmware may not boot)."
+    Say "  - If it dropped off USB: plug it in again and enter recovery mode the usual"
+    Say "    way (hold D-pad RIGHT and POWER; on a player that does not react, keep"
+    Say "    holding: a hardware reset comes after about 8 seconds)."
+    Say "  - Run this installer again and choose the same action: it recognises the"
+    Say "    half-written sectors and writes them again."
+    Say "  - If it still fails, use 'Restore stock firmware (full rewrite)', or write"
+    Say "    back (-Action RestoreBackup) the backup saved before the FIRST attempt."
+    Say "    Backups saved by later attempts hold the half-written slot: do not use those."
+    throw 'aerogel-stop'
 }
 function Show-Restart {
     Say ""
@@ -362,6 +454,7 @@ function Invoke-Install {
         Show-Restart; Offer-SdCard; return
     }
     if ($state -eq 'stock') { Say ("The player runs stock firmware v{0}." -f $stock.Ver) }
+    elseif ($state -eq 'partial') { Show-PartialNote $stock }
     else { Say ("The player runs another Aerogel build (on v{0}); it will be updated." -f $stock.Ver) }
     Save-Backup $live $state
     if (-not (Confirm-Action "Install Aerogel now?")) { Say "Cancelled. Nothing was written."; return }
@@ -412,6 +505,7 @@ function Invoke-Restore {
     $stock = $sel.Stock
     $state = $sel.State
     if ($state -eq 'stock') { Good ("The player already runs stock firmware v{0}. Nothing to write." -f $stock.Ver); Show-Restart; return }
+    if ($state -eq 'partial') { Show-PartialNote $stock }
     Save-Backup $live $state
     if (-not (Confirm-Action ("Put stock firmware v{0} back?" -f $stock.Ver))) { Say "Cancelled. Nothing was written."; return }
     Step "Restoring stock firmware"
@@ -427,6 +521,16 @@ function Invoke-RestoreFull([byte[]]$body, [string]$what) {
     $live = Read-Fw1
     if ((Get-Sha $live) -eq (Get-Sha $body)) { Good "The player already holds exactly this. Nothing to write."; Show-Restart; return }
     Save-Backup $live 'before-full-restore'
+    $hdr = Get-Ap30Header $live
+    if ($hdr) { Say "Firmware slot 1 starts with the AP30 firmware header of $hdr." }
+    elseif ($Force) { Warn "Firmware slot 1 does not start with a known AP30 firmware header (-Force given)." }
+    else {
+        Fail ("firmware slot 1 of the connected player does not start with the header of any official " +
+              "AP30 firmware this installer knows. Other players use the same Rockchip USB ID " +
+              "(2207:262D), for example the Snowsky Echo Mini, so nothing is written. If you are sure " +
+              "this is an AP30 (for example one running a newer stock version), run the full rewrite " +
+              "again from the command line with -Force.")
+    }
     Warn "This rewrites the whole firmware slot 1 (57344 sectors) with $what."
     Warn "Use it only when the normal install/restore refuses. Your music and the SD card are not touched."
     if (-not $Yes) {
@@ -459,6 +563,7 @@ function Invoke-Check {
     if (-not $sel) { Say "Player firmware: unknown (not a stock file found here, not Aerogel)"; Show-Restart; return }
     $stock = $sel.Stock
     Say ("Player firmware: {0} (v{1})" -f $sel.State, $stock.Ver)
+    if ($sel.State -eq 'partial') { Show-PartialNote $stock }
     if ($prog) {
         $same = (Get-Sha (Get-Range $live)) -eq (Get-Sha (Get-Range (New-Fw1Image $stock $prog)))
         Say ("This Aerogel build installed: {0}" -f $(if ($same) { 'yes' } else { 'no' }))
@@ -575,6 +680,13 @@ try {
             if (-not $BackupFile -or -not (Test-Path -LiteralPath $BackupFile)) { Fail "-BackupFile <ap30-fw1-*.bin> is needed" }
             $b = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $BackupFile).Path)
             if ($b.Length -ne $FW1_SECTORS * 512) { Fail "$BackupFile is not a firmware backup made by this installer (wrong size)" }
+            if (-not (Get-Ap30Header $b)) {
+                if (-not $Force) {
+                    Fail ("$BackupFile does not start with the header of any official AP30 firmware this installer " +
+                          "knows, so it is not an AP30 firmware backup (use -Force to write it anyway).")
+                }
+                Warn "$BackupFile does not start with a known AP30 firmware header (-Force given)."
+            }
             Invoke-RestoreFull $b "the backup $BackupFile"
         }
         'Backup'        { Invoke-Backup }

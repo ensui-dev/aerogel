@@ -57,12 +57,26 @@ backup was saved. Choose one:
 - use menu option **6. Restore stock firmware (full rewrite)**, which writes
   a complete stock firmware slot, then install.
 
-### "The read-back does not match"
+### "the write could not be read back" / "the read-back does not match"
 
-Do **not** restart the player. Run the same action again. If it fails twice,
-choose **2. Restore stock firmware** (or **6.**). Recovery mode still works
-even if the write was incomplete (it belongs to the boot loader, which the
-installer never writes), so the player can always be rewritten.
+The write was cut short (cable, hub, the player dropped off USB) or did not
+land as written, so firmware slot 1 may be half-written. Do **not** start the
+player normally. If it dropped off USB, enter recovery mode again (D-pad
+Right + Power; if the player does not react, keep holding until the hardware
+reset at about 8 s). Then run the same action again: the installer
+recognises the half-written sectors ("hold neither stock ... nor a complete
+Aerogel build") and writes them again. If it fails twice, choose
+**2. Restore stock firmware** (or **6.**). Recovery mode still works even if
+the write was incomplete (it belongs to the boot loader, which the installer
+never writes), so the player can always be rewritten.
+
+### "does not start with the header of any official AP30 firmware"
+
+The full rewrite (6.) and restoring a backup only write to a player whose
+firmware slot 1 starts with an AP30 firmware header, because other players
+(the Snowsky Echo Mini, for one) use the same USB ID in recovery mode. If
+this is an AP30 running a stock version the installer does not know, see
+[Recovery, full rewrite](Recovery.md#full-rewrite-when-option-2-refuses).
 
 ## On the player
 
