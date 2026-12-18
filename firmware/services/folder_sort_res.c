@@ -12,12 +12,12 @@ uint8_t fsort_off;
 
 #ifdef BOARD_AP30
 #include "startup/apx.h"
+#include "player/ovl_abi.h"
 
 /* The sort code, linked to run at the start of the scratch region
  * (firmware_ap30.ld .ovl_sort). build.sh patches the file's CRC in here. */
 extern uint8_t _ovl_sort_start[], _ovl_sort_end[];
 __attribute__((used)) const volatile uint32_t fsort_expect_crc = 0u;
-static unsigned s_loaded;              /* scratch_epoch() + 1, 0 = none */
 
 void *fsort_work(uint32_t *bytes)
 {
@@ -26,13 +26,16 @@ void *fsort_work(uint32_t *bytes)
 
     if (base == 0 || base != _ovl_sort_start)
         return 0;
-    /* Still there when nobody else held the region since the last load. */
-    if (s_loaded != scratch_epoch() + 1u) {
-        if (apx_image_load(FSORT_OVL_PATH, base, size, FSORT_OVL_MAGIC,
-                           fsort_expect_crc) != 0)
-            return 0;
-        s_loaded = scratch_epoch() + 1u;
-    }
+    /* Reuse the code only if its bytes are still intact. scratch_epoch()
+     * can't tell: claims are not counted, so a nested claim + release by
+     * the same owner frees the region while the outer holder still writes
+     * to it, and the epoch doesn't move. The CRC of 2 KiB is cheap next to
+     * the folder walk every page does anyway. */
+    if (ovl_crc32(base + sizeof(apx_hdr_t), size - sizeof(apx_hdr_t)) !=
+            fsort_expect_crc &&
+        apx_image_load(FSORT_OVL_PATH, base, size, FSORT_OVL_MAGIC,
+                       fsort_expect_crc) != 0)
+        return 0;
     *bytes = SCRATCH_BYTES - size;
     return base + size;
 }
