@@ -8,6 +8,9 @@
 #include "log.h"
 #include "fs.h"
 #include "fs_host.h"
+#ifdef BOARD_AP30
+#include "scratch.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -171,6 +174,90 @@ static void test_flush_error_keeps_buffer(void)
         "77.000 log flush (boot)\n") == 0);
 }
 
+/* Writer path (the target's): what reaches the writer, in order, and what
+ * stays in the ring when a write fails. Built a second time with BOARD_AP30
+ * (run_tests.sh), where the assembly buffer is the shared scratch region:
+ * with the region held by another owner (an open Library list) the lines
+ * must still go out, a few per call. */
+static char s_wr_text[8192];
+static unsigned s_wr_len;
+static int s_wr_calls, s_wr_fail_at;
+
+static int mock_writer(const char *path, const char *text, unsigned len)
+{
+    (void)path;
+    if (++s_wr_calls == s_wr_fail_at)
+        return -1;
+    if (s_wr_len + len < sizeof s_wr_text) {
+        memcpy(s_wr_text + s_wr_len, text, len);
+        s_wr_len += len;
+        s_wr_text[s_wr_len] = '\0';
+    }
+    return 0;
+}
+
+static void writer_case(int held, int fail_at)
+{
+    char expect[96];
+    int i, calls;
+
+    log_init(mock_clock);
+    log_set_writer(mock_writer);
+    s_wr_len = 0;
+    s_wr_text[0] = '\0';
+    s_wr_calls = 0;
+    s_wr_fail_at = fail_at;
+    s_now_ms = 5000;
+#ifdef BOARD_AP30
+    if (held)
+        CHECK(scratch_claim(SCRATCH_OWNER_INDEX) != NULL);
+#endif
+    for (i = 0; i < LOG_BUFFER_LINES + 3; i++)
+        log_printf("line %02d padded to a typical log line length ......", i);
+    CHECK(log_pending() == (unsigned)LOG_BUFFER_LINES);
+    CHECK(log_dropped() == 3);
+
+    if (fail_at) {
+        CHECK(log_flush(NULL) == LOG_ERR_IO);
+        CHECK(log_pending() > 0);           /* the unwritten rest is kept */
+        CHECK(log_dropped() == 3);
+    }
+    CHECK(log_flush(NULL) == LOG_OK);
+    calls = s_wr_calls;
+    CHECK(log_pending() == 0);
+    CHECK(log_dropped() == 0);
+    CHECK(count_lines(s_wr_text) == LOG_BUFFER_LINES + 1);
+    for (i = 0; i < LOG_BUFFER_LINES; i++) {
+        const char *at;
+
+        snprintf(expect, sizeof expect, "5.000 line %02d padded", i);
+        at = strstr(s_wr_text, expect);
+        CHECK(at != NULL && strstr(at + 1, expect) == NULL);   /* once */
+    }
+    CHECK(strstr(s_wr_text, "lines dropped (buffer full), first: 5.000 line") != NULL);
+#ifdef BOARD_AP30
+    if (held) {
+        CHECK(calls > 2);                   /* went out in pieces */
+        scratch_release(SCRATCH_OWNER_INDEX);
+    } else {
+        CHECK(calls == (fail_at ? 2 : 1));
+    }
+#else
+    CHECK(calls == (fail_at ? 2 : 1));
+#endif
+    log_set_writer(NULL);
+}
+
+static void test_writer(void)
+{
+    writer_case(0, 0);
+    writer_case(0, 1);
+#ifdef BOARD_AP30
+    writer_case(1, 0);
+    writer_case(1, 2);
+#endif
+}
+
 static void test_args(void)
 {
     log_printf(NULL);                   /* must not crash */
@@ -189,6 +276,7 @@ int main(void)
     test_append();
     test_overflow();
     test_flush_error_keeps_buffer();
+    test_writer();
     test_args();
 
     /* log_tail(): newest lines that fit, oldest of them first, no FS. */

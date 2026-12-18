@@ -52,7 +52,8 @@ void log_init(log_clock_fn clock_ms);
 unsigned long log_now_ms(void);
 
 /* Optional whole-file writer: when set, log_flush() assembles the pending
- * lines and hands them over in ONE call. The writer is expected to APPEND
+ * lines and hands them over in ONE call (AP30: a few calls of up to 512 B
+ * while the shared scratch region is busy). The writer is expected to APPEND
  * them (the target implemented it as a rewrite at first, which lost the
  * previous flush -- exactly what diagnostics need), and the buffer is cleared
  * only if the writer reports success. Without a writer the stdio append path

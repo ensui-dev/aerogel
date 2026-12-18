@@ -26,10 +26,10 @@ static log_write_fn s_writer;    /* whole-file writer; NULL = stdio append */
  * smaller, which keeps this (and the ring) inside the .bss budget. */
 #ifdef BOARD_AP30
 /* AP30: assembled in the shared scratch region instead (2 KiB of .bss went
- * to aerogel.apx). While another owner holds it the flush is skipped and the
- * ring kept, exactly like a failed write. */
+ * to aerogel.apx). While another owner holds it (an open Library list keeps
+ * it), the lines go out a few at a time from a stack buffer instead. */
 #define LOG_TEXT_BYTES (LOG_BUFFER_LINES * LOG_LINE_MAX + 64)
-static char *s_text;
+#define LOG_STACK_BYTES 512
 #else
 static char s_text[LOG_BUFFER_LINES * LOG_LINE_MAX + 64];
 #define LOG_TEXT_BYTES sizeof s_text
@@ -131,31 +131,37 @@ static int write_line(fs_file_t *f, const char *line)
     return FS_OK;
 }
 
-/* Assemble the pending ring (and the drop note) into s_text. Returns the
- * length, or LOG_ERR_IO when it does not fit (the buffer is sized so it
- * always does). */
-static int assemble(void)
+/* Assemble the oldest pending lines into text[cap], as many as fit, and the
+ * drop note once all lines are in. *lines = ring lines taken, *note = 1 when
+ * the note went in. Returns the length, or LOG_ERR_IO when nothing fits (a
+ * whole line and the note each fit any buffer used here). */
+static int assemble(char *text, unsigned cap, unsigned *lines, int *note)
 {
     unsigned i, len = 0;
+    int n = 0;
 
     for (i = 0; i < s_count; i++) {
-        int n = snprintf(s_text + len, LOG_TEXT_BYTES - len, "%s\n",
-                         s_lines[(s_head + i) % (unsigned)LOG_BUFFER_LINES]);
-
-        if (n < 0 || (unsigned)n >= LOG_TEXT_BYTES - len)
-            return LOG_ERR_IO;
+        n = snprintf(text + len, cap - len, "%s\n",
+                     s_lines[(s_head + i) % (unsigned)LOG_BUFFER_LINES]);
+        if (n < 0 || (unsigned)n >= cap - len)
+            break;
         len += (unsigned)n;
     }
-    if (s_dropped > 0) {
+    *lines = i;
+    *note = 0;
+    if (i == s_count && s_dropped > 0) {
         unsigned long ms = now_ms();
-        int n = snprintf(s_text + len, LOG_TEXT_BYTES - len,
-                         "%lu.%03lu log: %lu lines dropped (buffer full), first: %s\n",
-                         ms / 1000UL, ms % 1000UL, s_dropped, s_first_drop);
 
-        if (n < 0 || (unsigned)n >= LOG_TEXT_BYTES - len)
-            return LOG_ERR_IO;
-        len += (unsigned)n;
+        n = snprintf(text + len, cap - len,
+                     "%lu.%03lu log: %lu lines dropped (buffer full), first: %s\n",
+                     ms / 1000UL, ms % 1000UL, s_dropped, s_first_drop);
+        if (n >= 0 && (unsigned)n < cap - len) {
+            len += (unsigned)n;
+            *note = 1;
+        }
     }
+    if (i == 0 && !*note)
+        return LOG_ERR_IO;
     return (int)len;
 }
 
@@ -202,27 +208,45 @@ int log_flush(const char *tag)
     }
 
     if (s_writer != NULL) {
-        /* Target path: one whole-file rewrite (the log file lives in the
-         * device's own folder and is created at first boot). */
-        int len;
+        /* Target path: appended through the writer (the log file lives in
+         * the device's own folder and is created at first boot). Lines leave
+         * the ring only once written; the rest is kept for the retry. */
+        char *text;
+        unsigned cap = LOG_TEXT_BYTES, round;
+#ifdef BOARD_AP30
+        char small[LOG_STACK_BYTES];
 
-#ifdef BOARD_AP30
-        s_text = (char *)scratch_claim(SCRATCH_OWNER_LOG);
-        if (s_text == NULL)
-            return LOG_ERR_IO;           /* region busy: retry next flush */
+        text = (char *)scratch_claim(SCRATCH_OWNER_LOG);
+        if (text == NULL) {
+            text = small;                /* region busy: a few lines a time */
+            cap = sizeof small;
+        }
+#else
+        text = s_text;
 #endif
-        len = assemble();
-        if (len >= 0 && s_writer(LOG_PATH, s_text, (unsigned)len) != 0)
-            len = -1;
+        /* Each round takes at least one line or the note, so this drains a
+         * full ring; the bound stops a writer that logs as it writes. */
+        for (round = 0; round <= (unsigned)LOG_BUFFER_LINES &&
+                        (s_count > 0 || s_dropped > 0); round++) {
+            unsigned lines;
+            int note, len = assemble(text, cap, &lines, &note);
+
+            if (len < 0 || s_writer(LOG_PATH, text, (unsigned)len) != 0) {
+                rc = LOG_ERR_IO;
+                break;
+            }
+            s_head = (s_head + lines) % (unsigned)LOG_BUFFER_LINES;
+            s_count -= lines;
+            if (note)
+                s_dropped = 0;
+        }
 #ifdef BOARD_AP30
-        scratch_release(SCRATCH_OWNER_LOG);
+        if (text != small)
+            scratch_release(SCRATCH_OWNER_LOG);
 #endif
-        if (len < 0)
-            return LOG_ERR_IO;           /* keep the buffer for the retry */
-        s_head = 0;
-        s_count = 0;
-        s_dropped = 0;
-        return LOG_OK;
+        if (s_count == 0)
+            s_head = 0;
+        return rc;
     }
 
     f = fs_open_append(LOG_PATH);

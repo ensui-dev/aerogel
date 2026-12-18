@@ -16,6 +16,7 @@ $CC $CFLAGS -I.. -o .work/test_settings test_settings.c ../settings.c ../setting
 $CC $CFLAGS -I.. -o .work/test_settings_store test_settings_store.c ../settings.c ../settings_store.c ../file_io.c
 $CC $CFLAGS -I.. -o .work/test_resume test_resume.c ../resume.c ../file_io.c
 $CC $CFLAGS -I.. -o .work/test_log     test_log.c     ../log.c     ../fs_host.c
+$CC $CFLAGS -DBOARD_AP30 -I.. -o .work/test_log_ap30 test_log.c ../log.c ../scratch.c ../fs_host.c
 $CC $CFLAGS -I.. -o .work/test_input   test_input.c   ../input.c
 $CC $CFLAGS -I.. -o .work/test_fs      test_fs.c      ../fs_host.c ../file_io.c
 $CC $CFLAGS -I.. -o .work/test_store   test_store.c   ../store.c
@@ -45,6 +46,7 @@ $CC $CFLAGS -I.. -I../.. -o .work/test_art_pack test_art_pack.c ../art_pack.c ..
 .work/test_settings_store
 .work/test_resume
 .work/test_log
+.work/test_log_ap30
 .work/test_input
 .work/test_fs
 $CC $CFLAGS -I.. -o .work/test_crash_record test_crash_record.c ../crash_record.c
