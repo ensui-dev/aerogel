@@ -1186,9 +1186,12 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
     if (need_lfn) {
         /* The long-name checksum is computed over the short entry's 11 NAME
          * bytes, truncated to 8 bits at every step (a wider accumulator gives
-         * a different low byte and the reader then rejects the whole set). */
-        short_entry(sh, base, ext, (uint8_t)((is_dir ? 0x10u : 0u) |
-                                             (name[0] == '.' ? 0x02u : 0u)),
+         * a different low byte and the reader then rejects the whole set).
+         * Dot-named folders (.rechord) get the hidden attribute; dot-named
+         * files stay visible: the one we create is /.scrobbler.log, which
+         * users have to find on a PC and upload. */
+        short_entry(sh, base, ext,
+                    (uint8_t)(is_dir ? (name[0] == '.' ? 0x12u : 0x10u) : 0u),
                     0, 0, clus, size);
         for (i = 0; i < 11u; i++)
             sum = (uint8_t)(((sum & 1u) << 7) + (sum >> 1) + sh[i]);
