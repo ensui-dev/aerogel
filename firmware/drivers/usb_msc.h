@@ -22,8 +22,9 @@ int usb_cable(void);         /* 1 = VBUS present */
 /* Shared DWC2 bring-up (PHY + core + FIFOs + EP0) used by MSC and CDC. */
 void usb_dwc2_init(void);
 
-/* 1 = a host has reset the bus since usb_dwc2_init(): a PC, not a charger.
- * Only valid between usb_dwc2_init() and usb_dwc2_stop() (clocks on). */
+/* 1 = a host has reset the bus since usb_dwc2_init() (after the bus went
+ * idle, or a completed reset): a PC, not a charger. Only valid between
+ * usb_dwc2_init() and usb_dwc2_stop() (clocks on). */
 int usb_host_seen(void);
 
 /* Shared teardown between USB modes: soft-disconnect (host-visible, held

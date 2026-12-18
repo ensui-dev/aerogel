@@ -41,6 +41,7 @@ enum {
 #define EP_STALL    0x00200000u
 #define EP_D0PID    0x10000000u
 #define INT_RXFLVL  0x00000010u
+#define INT_ESUSP   0x00000400u
 #define INT_SUSP    0x00000800u
 #define INT_RESET   0x00001000u
 #define INT_ENUM    0x00002000u
@@ -810,20 +811,41 @@ static void core_init(void)
     OTG(DCTL) |= 2u;                                 /* soft disconnect */
     debounce_hold();
     OTG(DCTL) &= ~2u;                                /* connect */
+    /* Drop bus events latched while disconnected (floating lines can look
+     * like SE0 = reset): from here on they come from the connected bus. A
+     * host cannot reset sooner than its ~100 ms attach debounce. */
+    OTG(GINTSTS) = INT_RESET | INT_ENUM | INT_SUSP | INT_ESUSP;
     bus_reset();
 }
 
 /* Shared DWC2 bring-up (PHY + core + FIFOs + EP0), reused by the CDC-ACM
  * console driver so both devices use the exact init that enumerates. */
+static int s_probe_idle;     /* usb_host_seen(): bus idle seen since init */
+
 void usb_dwc2_init(void)
 {
+    s_probe_idle = 0;
     hw_on();
     core_init();
 }
 
+/* A host, as the stock firmware counts one: the bus first goes idle after
+ * the pull-up (suspend: no SOFs yet), and only a reset AFTER that idle
+ * counts; or the core finished a reset's speed enumeration (EnumDone). */
 int usb_host_seen(void)
 {
-    return (OTG(GINTSTS) & INT_RESET) != 0;
+    uint32_t gi = OTG(GINTSTS);
+
+    if (gi & INT_ENUM)
+        return 1;
+    if (!s_probe_idle) {
+        if (!(gi & INT_SUSP))
+            return 0;
+        s_probe_idle = 1;
+        OTG(GINTSTS) = INT_RESET;    /* a reset before the idle doesn't count */
+        return 0;
+    }
+    return (gi & INT_RESET) != 0;
 }
 
 /* Clean teardown when leaving a USB mode (MSC -> CDC, CDC -> menu, ...):
