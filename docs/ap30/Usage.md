@@ -206,8 +206,8 @@ longer than 3 seconds to answer, unplug the cable and plug it in again.)
 
 - **USB DAC**: the AP30 becomes a USB sound card (UAC2, up to 24-bit/192 kHz).
   Windows 10/11, macOS and Linux need no driver. On the PC, pick the output
-  called **"Aerogel USB DAC"**. The wheel still controls volume. **B**
-  switches the headphone gain between Low and High (the same setting as
+  called **"Aerogel USB DAC"**. The wheel still controls volume. **Hold B**
+  to switch the headphone gain between Low and High (the same setting as
   Settings → Gain; the output mutes briefly while it changes). Unplug or
   hold Power to leave.
 - **USB storage**: the SD card shows up as a drive on the PC. Eject it in

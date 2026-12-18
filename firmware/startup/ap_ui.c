@@ -1280,6 +1280,7 @@ static void dac_volume_row(void)
 }
 
 static int s_dac_key_down;
+static unsigned s_dac_key_ms;        /* B down since (| 1); 0 = up or used  */
 
 /* Live stream format: "192 kHz 24-bit HS" (rate set by the PC). */
 static uint32_t s_dac_fmt_seen;
@@ -1303,7 +1304,8 @@ static void dac_format_row(void)
 
 static void dac_gain_row(void)
 {
-    kv(3, "Gain (B)", settings_screen_get()->hp_gain ? "High" : "Low");
+    kv(3, "Gain", settings_screen_get()->hp_gain ? "High (hold B)"
+                                                 : "Low (hold B)");
 }
 
 static int usb_dac_step(void)
@@ -1323,13 +1325,22 @@ static int usb_dac_step(void)
             s_dac_row_lo = 8 + 1 * 14;
     }
 
-    /* B flips the headphone gain (Low / High). The row is drawn into the
-     * framebuffer and flushed row by row like the volume row. The switch
-     * mutes and re-powers the output stage, so expect a short gap. */
+    /* Holding B flips the headphone gain (Low / High). A hold, not a press:
+     * B is "back" everywhere else, and Low -> High keeps the attenuation, so
+     * the output gets louder (by an unmeasured 3-6 dB, see audio_output.c).
+     * The row is drawn into the framebuffer and flushed row by row like the
+     * volume row. The switch mutes and re-powers the output stage, so expect
+     * a short gap. */
     if (keys_scan_take(&adc, &pwr)) {
         int down = input_map_adc(adc) == KEY_BACK;
 
-        if (down && !s_dac_key_down) {
+        if (!down)
+            s_dac_key_ms = 0;
+        else if (!s_dac_key_down)
+            s_dac_key_ms = ap_ms() | 1u;
+        if (s_dac_key_ms != 0u &&
+            (int)(ap_ms() - s_dac_key_ms) >= INPUT_LONG_MS) {
+            s_dac_key_ms = 0;                       /* once per hold */
             settings_screen_set_gain(!settings_screen_get()->hp_gain, ap_ms());
             dac_gain_row();
             s_dac_row_ms = (ap_ms() - 300u) | 1u;   /* redraw rows 3..4 now */
@@ -1389,6 +1400,8 @@ static void usb_dac_entry(void)
     s_dac_db = settings_screen_get()->volume_db;
     usb_dac_set_user_db(s_dac_db);
     (void)wheel_take();               /* drop stale steps */
+    s_dac_key_ms = 0;                 /* a hold must start in this session: */
+    s_dac_key_down = 1;               /* B still down from the chooser waits */
 #endif
     screen("USB DAC");
 #ifdef BOARD_AP30
