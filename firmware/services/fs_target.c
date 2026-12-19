@@ -25,7 +25,7 @@ typedef struct {
     uint32_t fat, fat_secs, data, spc, root, root_secs, nclus;
     uint32_t fsi;                    /* FAT32 FSInfo sector (0 = none)     */
     int no_multi;                    /* a multi-sector read failed: 1/call */
-    uint32_t nfats;                  /* exFAT NumberOfFats                 */
+    uint32_t nfats;                  /* FAT copies (exFAT NumberOfFats)    */
     uint32_t bmp_clus;               /* exFAT allocation bitmap (0 = not found yet) */
     uint32_t alloc_hint;             /* exFAT next-free search start       */
 } vol_t;
@@ -154,6 +154,8 @@ int fs_target_mount(int idx, const char *name, fs_block_read_t rd, uint32_t base
             return FS_ERR_UNSUPPORTED;
         fatsz = le16(b + 0x16) ? le16(b + 0x16) : le32(b + 0x24);
         tot = le16(b + 0x13) ? le16(b + 0x13) : le32(b + 0x20);
+        if (fatsz == 0u)
+            return FS_ERR_UNSUPPORTED;
         v->spc = b[0x0D];
         v->fat = rsvd;
         v->fat_secs = fatsz;
@@ -162,12 +164,34 @@ int fs_target_mount(int idx, const char *name, fs_block_read_t rd, uint32_t base
         if (tot <= v->data)
             return FS_ERR_UNSUPPORTED;
         v->nclus = (tot - v->data) / v->spc;
-        if (v->nclus < 4085u)                /* FAT12 */
-            return FS_ERR_UNSUPPORTED;
-        v->type = v->nclus < 65525u ? T_FAT16 : T_FAT32;
-        v->root = v->type == T_FAT32 ? le32(b + 0x2C) : rsvd + nf * fatsz;
-        if (v->type == T_FAT32)
+        /* FAT32 by its layout (16-bit FAT size 0), as Windows and Linux
+         * decide: a FAT32 volume with fewer than 65525 clusters (mkfs.fat
+         * -F 32 on a small card, a 2 GB card with 32 KiB clusters) is still
+         * FAT32, and reading its FAT as 16-bit entries once handed out
+         * clusters of user files. */
+        if (le16(b + 0x16) != 0u) {
+            if (v->nclus < 4085u)            /* FAT12 */
+                return FS_ERR_UNSUPPORTED;
+            v->type = T_FAT16;
+            v->root = rsvd + nf * fatsz;
+        } else {
+            v->type = T_FAT32;
+            v->root = le32(b + 0x2C);
             v->fsi = le16(b + 0x30) ? le16(b + 0x30) : 1u;
+            if (le16(b + 0x28) & 0x80u) {    /* mirroring off: one active FAT */
+                v->fat += (le16(b + 0x28) & 15u) * fatsz;
+                nf = 1u;
+            }
+        }
+        v->nfats = nf;                       /* fat_set() updates every copy */
+    }
+    /* Clusters past what the FAT can describe do not exist (Linux clamps
+     * the same way): their entries would lie in the next FAT copy. */
+    {
+        uint32_t per = v->type == T_FAT16 ? 256u : 128u;
+
+        if (v->nclus > v->fat_secs * per - 2u)
+            v->nclus = v->fat_secs * per - 2u;
     }
     snprintf(v->name, sizeof v->name, "%s", name);
     return 0;
@@ -860,7 +884,7 @@ static int sec_zero(const vol_t *v, uint32_t lba)
     return sec_write(v, lba, sec);
 }
 
-/* One FAT entry into BOTH copies: a diverged mirror is silent corruption for
+/* One FAT entry into EVERY copy: a diverged mirror is silent corruption for
  * every other tool that touches this volume. */
 static int fat_set(const vol_t *v, uint32_t c, uint32_t val)
 {
@@ -886,10 +910,11 @@ static int fat_set(const vol_t *v, uint32_t c, uint32_t val)
             return FS_ERR_IO;
         sec[off / 4u] = (sec[off / 4u] & 0xF0000000u) | (val & 0x0FFFFFFFu);
     }
-    if (sec_write(v, lba, sec) != FS_OK)
-        return FS_ERR_IO;
-    if (sec_write(v, lba + v->fat_secs, sec) != FS_OK)
-        return FS_ERR_IO;
+    /* Every copy the volume has (a 1-FAT card has no mirror: the sector
+     * after its FAT is the root directory or file data). */
+    for (off = 0; off < v->nfats; off++)
+        if (sec_write(v, lba + off * v->fat_secs, sec) != FS_OK)
+            return FS_ERR_IO;
     return FS_OK;
 }
 
