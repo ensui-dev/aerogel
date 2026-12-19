@@ -993,9 +993,16 @@ int player_play(void)
         }
     } else {
         /* STOPPED: bring the B core up for this track ("B start ... at
-         * 400 MHz", then the mock/target negotiates its steady clock). */
+         * 400 MHz", then the mock/target negotiates its steady clock).
+         * No fade-in for a track shorter than 1 s: the ramp would cover most
+         * of it (a 0.3 s track played almost silent), and the start, which
+         * waits for the ramp, would outlast it and miss the gapless pre-open
+         * of the next one. */
+        int fade = !s_start_no_fade &&
+                   !(g.duration_ms > 0 && g.duration_ms < 1000);
+
         build_ipc_track(&t);
-        if (ipc_b_start(&t, s_start_no_fade ? 0 : 1) < 0) {
+        if (ipc_b_start(&t, fade) < 0) {
             do_error();
             return PLAYER_ERR;
         }

@@ -240,6 +240,8 @@ int main(void)
     CHECK_EQI(ev_count(PLAYER_EV_TRACK), 2, "two TRACK events");
 
     TEST("skip starts without the play/pause fade-in");
+    cfg.total_frames = 44100;      /* 1 s: long enough for the fade-in */
+    mock_codec_configure(&cfg);
     CHECK_EQI(player_open("fade.mock"), PLAYER_OK, "fade: open");
     CHECK_EQI(player_play(), PLAYER_OK, "fade: first play");
     CHECK_EQI(ipc_b_mock_last_start_fade(), 1, "first play fades in");
@@ -247,6 +249,14 @@ int main(void)
     CHECK_EQI(player_next(), PLAYER_OK, "fade: skip");
     CHECK_EQI(ipc_b_mock_last_start_fade(), 0,
               "skip starts at full level (no fade-in)");
+
+    TEST("a track under 1 s starts without the fade-in");
+    cfg.total_frames = 44100 / 2;  /* 0.5 s */
+    mock_codec_configure(&cfg);
+    CHECK_EQI(player_open("short2.mock"), PLAYER_OK, "short: open");
+    CHECK_EQI(player_play(), PLAYER_OK, "short: play");
+    CHECK_EQI(ipc_b_mock_last_start_fade(), 0,
+              "a 0.5 s track starts at full level");
 
     TEST("decode error -> PLAYER_ERROR -> recovery");
     cfg.total_frames = 44100;
