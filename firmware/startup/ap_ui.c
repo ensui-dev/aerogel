@@ -2741,6 +2741,14 @@ void ap_ui_loop(void)
             if (s_sd_in)
                 panel_io_delay_ms(300);  /* let the contacts settle */
             sd_probe();
+            /* The fault record's sectors and FONT12 are this card's now (or
+             * gone: 8x8 font, no record). A card in gets the boot path: a
+             * CRASH file the mount just created holds only its template, and
+             * crash_boot() sizes it to the whole record first. */
+            if (s_sd_in)
+                crash_boot(RC_BUILD);
+            else
+                crash_arm();
             s_sd_tries = 0;
             s_sd_retry_ms = now;
             if (!s_screen_off)
@@ -2756,6 +2764,8 @@ void ap_ui_loop(void)
             s_sd_tries++;
             s_sd_retry_ms = now;
             sd_probe();
+            if (sd_sectors())            /* mounted now: as a card put in */
+                crash_boot(RC_BUILD);
             log_printf("sd: retry %d: %s", s_sd_tries, s_sd);
             if (!s_screen_off)
                 ui_invalidate_all();

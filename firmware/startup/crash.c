@@ -53,7 +53,11 @@ void crash_arm(void)
     {
         int r = font12_init(RECHORD_FONT12);
 
-        if (r != 0)
+        /* No file (-1) with no card mounted is the expected 8x8 fallback
+         * after a card pull: no line then, it could not be saved anyway and
+         * would push older lines out of the RAM log. No record sectors =
+         * no card (the mount creates CRASH). A damaged file is always told. */
+        if (r != 0 && (r != -1 || s_nsec != 0))
             log_printf("font: FONT12.BIN not usable (%d), 8x8 font", r);
     }
 #ifdef BOARD_AP30
