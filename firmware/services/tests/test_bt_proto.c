@@ -308,6 +308,63 @@ static void test_car_scan(void)
     CHECK(frame.bytes[1] == 'T', "CT00 on give-up");
 }
 
+/* A frame cut off by the 2 ms silence (module reset, line noise, a lost
+ * UART byte) is shorter than its header: the handlers must not read the
+ * bytes after it (left over from older frames) nor take size - 4 of it. */
+static void test_cut_off_frames(void)
+{
+    int i;
+
+    TEST("bt_proto: frames cut off by silence");
+
+    reset_at(0);
+    poll_text("CV1", 10);
+    bt_proto_scan(&bt, 20, &frame);
+    CHECK_EQI(bt.state, BT_STATE_SCANNING, "scanning");
+    poll_text("CS", 30);               /* cut off before its length */
+    CHECK_EQI(bt.count, 0, "a bare CS adds no device");
+
+    reset_at(0);
+    poll_text("CV1", 10);
+    bt_proto_scan(&bt, 20, &frame);
+    for (i = 0; i < BT_RX_MAX - 2; i++)
+        bt_proto_receive(&bt, 'x', 30);
+    feed("CS", 30);                    /* last two bytes of a full buffer */
+    bt_proto_receive(&bt, 'x', 30);    /* full: parsed as if silent */
+    CHECK_EQI(bt.count, 0, "a bare CS at the end of the buffer adds none");
+
+    /* A cut-off CL after an earlier CLOK in the same place: no stale OK. */
+    reset_at(0);
+    poll_text("CV1", 10);
+    feed("CS10\x01\x02\x03\x04\x05\x06" "Car1", 20);
+    bt_proto_poll(&bt, 22, &frame);
+    CHECK_EQI(bt.count, 1, "one device");
+    bt_proto_connect(&bt, 0, 100, &frame);
+    poll_text("CLOK", 200);            /* paired, waiting for the link */
+    CHECK_EQI(bt.state, BT_STATE_READY, "paired");
+    bt_proto_connect(&bt, 0, 300, &frame);
+    CHECK_EQI(bt.state, BT_STATE_CONNECTING, "second attempt");
+    poll_text("CL", 400);              /* cut off: says nothing */
+    CHECK_EQI(bt.state, BT_STATE_CONNECTING, "a bare CL is not a CLOK");
+
+    /* Cut inside the payload: a scan frame cut in the device name adds
+     * nothing (a stored "Ca" would never be renamed), the full frame then
+     * gives the whole name; status frames cut short change nothing. */
+    reset_at(0);
+    poll_text("CV1", 10);
+    bt_proto_scan(&bt, 20, &frame);
+    poll_text("CS10\x01\x02\x03\x04\x05\x06" "Ca", 30);
+    CHECK_EQI(bt.count, 0, "a scan frame cut in the name adds none");
+    poll_text("CS10\x01\x02\x03\x04\x05\x06" "Car1", 50);
+    CHECK(bt.count == 1 && strcmp(bt.devices[0].name, "Car1") == 0,
+          "the full frame names it");
+    poll_text("CQO04Ca", 70);          /* connected, name cut short */
+    CHECK(bt.link_status != 'O', "a cut CQO..name is not a status");
+    poll_text("CQO", 90);              /* cut after the status byte */
+    CHECK(bt.link_status != 'O', "a bare CQO is not a status");
+    CHECK_EQI(bt.count, 1, "and adds no device");
+}
+
 int main(void)
 {
     test_ready();
@@ -316,6 +373,7 @@ int main(void)
     test_connect_and_stream();
     test_query_periods();
     test_saved_mask();
+    test_cut_off_frames();
     if (s_failures == 0) {
         printf("test_bt_proto: OK\n");
         return 0;

@@ -317,7 +317,7 @@ static void handle_link(bt_proto_t *bt, const uint8_t *b, uint32_t size,
         finish_connect(bt, BT_PAIR_FAILED, now);
     } else if (b[1] == 'H') {
         mark_connected(bt, now);
-    } else if (word_is(b + 2, 'O', 'K')) {
+    } else if (size == BT_WORD_FRAME && word_is(b + 2, 'O', 'K')) {
         finish_connect(bt, BT_PAIR_OK, now);
     }
 }
@@ -409,6 +409,14 @@ static void parse(bt_proto_t *bt, int silent, unsigned long now)
                 if (!silent)
                     break;
                 consumed = available;
+                /* Cut off by the silence: a scan or status frame is short
+                 * of its own length (a device name, or the status itself,
+                 * missing), so it is dropped. Two-byte frames end here.
+                 * 'S' | 2 == 'Q' | 2 == 'S', and no other letter maps there. */
+                if ((b[1] | 2u) == 'S') {
+                    start += consumed;
+                    continue;
+                }
             }
             if (consumed > 1)
                 handle_frame(bt, b, consumed, now);
