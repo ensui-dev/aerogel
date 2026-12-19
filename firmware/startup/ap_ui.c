@@ -315,6 +315,8 @@ static int index_progress(uint32_t files, const char *name)
  * a failure leaves the previous index in place. `full` re-reads every file
  * (the repair path); otherwise unchanged records are copied forward and only
  * new/changed files are tag-read. */
+static void ui_audio_pump(void);
+
 static void index_run(const char *title, int full, int wait)
 {
     char b[48];
@@ -351,13 +353,22 @@ static void index_run(const char *title, int full, int wait)
     }
     line(2, b);
     display_flush_rows(0, DISPLAY_H - 1);
+    /* A track may be playing: keep Core B fed while the result is shown
+     * (a bare wait here starved it until the key press). */
     if (wait) {
-        while (!keys_power() && keys_adc() >= 1000)   /* wait for a key */
+        while (!keys_power() && keys_adc() >= 1000) { /* wait for a key */
+            ui_audio_pump();
             panel_io_delay_ms(1);
-        while (keys_power() || keys_adc() < 1000)
+        }
+        while (keys_power() || keys_adc() < 1000) {
+            ui_audio_pump();
             panel_io_delay_ms(1);
+        }
     } else {
-        panel_io_delay_ms(800);       /* readable, then back to the UI */
+        for (unsigned i = 0; i < 800u; i++) {        /* readable, then back */
+            ui_audio_pump();
+            panel_io_delay_ms(1);
+        }
     }
     /* A rebuild runs ~1 min: that is not idle time (field report: the
      * screen timed out the moment the result was dismissed). */
