@@ -16,8 +16,9 @@ QUICK START (Windows 10/11)
       1. Install or update Aerogel
 3. Follow the on-screen steps:
    - recovery mode: USB plugged in, player ON, hold D-pad RIGHT + POWER;
-     when it switches off (about 5 s) release POWER only, and keep holding
-     RIGHT until the PC plays its "device connected" sound;
+     when it switches off (a few seconds; on a hung player keep holding,
+     the hardware reset comes at about 8 s) release POWER only, and keep
+     holding RIGHT until the PC plays its "device connected" sound;
    - first time only: install the WinUSB driver with Zadig
      (https://zadig.akeo.ie, Options > List All Devices, device 2207 262D).
 4. When it says "Written and verified": unplug, hold POWER 10-15 s,

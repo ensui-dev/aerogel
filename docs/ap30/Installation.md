@@ -74,7 +74,7 @@ then waits for the player.
 The installer tells you this too:
 
 1. Connect the AP30 to the PC and switch it on.
-2. Hold **D-pad Right + Power** together. After about 5 seconds the player
+2. Hold **D-pad Right + Power** together. After a few seconds the player
    switches off and the screen goes dark. If the player is hung or already
    dark, keep holding: a hardware reset comes after about 8 seconds.
 3. Let go of **Power only**. Keep holding **Right** until the PC plays its
@@ -82,7 +82,7 @@ The installer tells you this too:
 
 The screen stays black. That is normal. Windows now sees a USB device with
 ID `2207:262D`: the USB (Rockusb) mode of the player's boot loader. The
-installer and rkdeveloptool call it "maskrom". If no sound plays (for example, the PC
+patched rkdeveloptool lists it as "Maskrom". If no sound plays (for example, the PC
 is muted), the installer still notices the device by itself. The boot loader
 sits in a reserved area at the start of the internal flash that firmware
 updates and this installer never write, and it checks the keys before it

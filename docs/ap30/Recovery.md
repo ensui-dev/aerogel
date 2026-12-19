@@ -3,7 +3,7 @@
 ## Why the AP30 is hard to brick
 
 The AP30's **boot loader** has a recovery mode: a USB mode (Rockusb,
-`2207:262D`) that the installer and rkdeveloptool call "maskrom". It is
+`2207:262D`) that the patched rkdeveloptool lists as "Maskrom". It is
 not the chip's mask ROM. The loader is stored in a reserved area (IDB) at
 the start of the internal flash, before the firmware slots. Firmware
 updates, stock or Aerogel, never write that area, and the installer cannot
@@ -26,7 +26,7 @@ about 400 KB). The stock firmware's second slot stays untouched.
    Aerogel was installed over (v1.7.8 or v1.8.3), so that version's file
    (`HIFIYF18.IMG` or `HIFIYF23.IMG`) must be in the folder.
 3. Put the player into recovery mode: USB plugged in and the player on, hold
-   D-pad Right + Power. When it switches off (about 5 s; on a hung player
+   D-pad Right + Power. When it switches off (a few seconds; on a hung player
    keep holding, the hardware reset comes at about 8 s), release Power
    only, and keep holding Right until the PC plays its "device connected" sound.
 4. Confirm. The installer backs up the current state, writes the stock

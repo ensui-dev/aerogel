@@ -2,7 +2,7 @@
 
 Findings from static analysis of stock firmware v1.7.8 (`HIFIYF18.IMG`,
 SHA-256 `c7601873…9840`) and from reading the player in its boot loader's
-USB mode (Rockusb; the installer calls it "maskrom").
+USB mode (Rockusb; the patched rkdeveloptool lists it as "Maskrom").
 Addresses are run addresses in the stock firmware unless marked otherwise.
 "Confirmed" means seen on the device; everything else is static analysis.
 

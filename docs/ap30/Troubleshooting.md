@@ -24,7 +24,7 @@ extract it, choose *Properties* and tick *Unblock*.
 - Plug straight into the PC, not through a hub or dock.
 
 - Redo the key combination: with USB connected and the player **on**, hold
-  **Right + Power**. When the player switches off (about 5 s), release
+  **Right + Power**. When the player switches off (a few seconds), release
   **Power only**, and keep holding **Right** until the PC plays its
   "device connected" sound. If the player is hung, keep holding: the
   hardware reset comes at about 8 s.

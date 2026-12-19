@@ -1,7 +1,8 @@
 rkdeveloptool
 =============
 
-rkdeveloptool.exe talks to Rockchip chips in maskrom mode over USB.
+rkdeveloptool.exe talks to Rockchip chips over USB, in mask-ROM mode or, as
+on the AP30, in the USB mode of their boot loader.
 The Aerogel installer uses only these commands: ld, td, rl (read), wl (write).
 
 Source: https://github.com/rockchip-linux/rkdeveloptool  (GNU GPL v2.0)

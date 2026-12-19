@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   Installs, updates or removes Aerogel on a Hidizs AP30 over USB, using the
-  player's Rockchip recovery ("maskrom") mode.
+  player's recovery mode (the USB mode of its boot loader, which the patched
+  rkdeveloptool lists as "Maskrom").
 
   Aerogel is distributed WITHOUT any Hidizs code. The installer builds the
   flash image on your PC from YOUR copy of the official firmware file
@@ -12,7 +13,7 @@
   aerogel_ap30.bin. Use the file for the version the player runs.
 
   Safety rules this script follows:
-    * It only talks to a player in maskrom mode (USB ID 2207:262D).
+    * It only talks to a player in recovery mode (USB ID 2207:262D).
     * Before any write it reads the whole firmware area back and saves it in
       .\backups\ (about 28 MB).
     * It only writes when the player holds stock v1.7.8 / v1.8.3 (matching
@@ -258,16 +259,17 @@ function Get-UsbState {
 }
 function Show-MaskromHelp {
     Say ""
-    Say "Put the AP30 in recovery (maskrom) mode:"
+    Say "Put the AP30 in recovery mode (its boot loader's USB mode):"
     Say "  1. Connect the player to this PC with a data USB cable and switch it on."
-    Say "  2. Hold D-pad RIGHT and POWER together. After about 5 seconds the player"
-    Say "     switches off (screen goes dark)."
+    Say "  2. Hold D-pad RIGHT and POWER together. After a few seconds the player"
+    Say "     switches off (screen goes dark). If it is hung or already dark, keep"
+    Say "     holding: a hardware reset comes after about 8 seconds."
     Say "  3. Release POWER only. Keep holding RIGHT until the PC plays its"
     Say "     'device connected' sound, then release RIGHT."
     Say "  The screen stays dark; that is normal."
 }
 function Show-DriverHelp {
-    Warn "The player is in maskrom mode, but Windows has no driver for it yet (one-time setup)."
+    Warn "The player is in recovery mode, but Windows has no driver for it yet (one-time setup)."
     Say  "  1. Download Zadig from https://zadig.akeo.ie and run it."
     Say  "  2. Options > List All Devices."
     Say  "  3. Pick the device whose USB ID is 2207 262D (often 'Unknown Device')."
@@ -288,13 +290,13 @@ function Wait-Player {
             Say "Waiting for the player... (Ctrl+C to cancel)"
             $shown = $st
         }
-        if ((Get-Date) -gt $deadline) { Fail "no player in maskrom mode after 5 minutes" }
+        if ((Get-Date) -gt $deadline) { Fail "no player in recovery mode after 5 minutes" }
         Start-Sleep -Seconds 2
         $st = Get-UsbState
     }
     $td = Invoke-Rk @('td')
-    if ($td -notmatch 'Test Device OK') { Fail "the player did not answer the test command: $td`nUnplug it, hold POWER 15 s, and enter maskrom again." }
-    Good "Player found in maskrom mode."
+    if ($td -notmatch 'Test Device OK') { Fail "the player did not answer the test command: $td`nUnplug it, hold POWER 15 s, and enter recovery mode again." }
+    Good "Player found in recovery mode."
 }
 function Read-Sectors([int]$lba, [int]$count, [string]$name) {
     New-Item -ItemType Directory -Force $Work | Out-Null
