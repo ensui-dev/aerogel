@@ -59,8 +59,10 @@
  * payload (docs/fw1-packing.md section 6).  PowerOn_Reset zeroes the bounded
  * .bss span itself (the reference does the same).
  *
- * Per R-a2d2b19d3577: the vector table is isolated in its own section and
- * --gc-sections is never used on this link (see firmware/ap.mk).
+ * Per R-a2d2b19d3577: the vector table is isolated in its own section.
+ * Unlike the Echo Mini link, this one runs with --gc-sections (firmware/ap.mk,
+ * BOARD=ap30): the roots are ENTRY(PowerOn_Reset) and the KEEP()s below, and
+ * the CRC words build.sh patches are __attribute__((used)).
  */
 
 ENTRY(PowerOn_Reset)

@@ -60,9 +60,10 @@ BB_CORE_BLOB := $(BB_CORE_DIR)/bb_core_blob.o
 
 # Phase 3c: Core B decodes. It links our codecs + registry-free descriptors +
 # tags + the shared workbuf (decode pool) + codec_io over the A file ring.
-# --gc-sections is safe here (unlike the AP, R-a2d2b19d3577): the image has
-# no stubs and one root, KEEP(.vectors_bb); the AP only copies the blob and
-# shares data through fixed addresses, never BB symbols. Drops ~9 KB of
+# --gc-sections is safe here (as on the AP30 AP link; the Echo Mini AP link
+# avoids it, R-a2d2b19d3577): the image has no stubs and one root,
+# KEEP(.vectors_bb); the AP only copies the blob and shares data through
+# fixed addresses, never BB symbols. Drops ~9 KB of
 # unused dr_flac/libc/eq entry points from the blob the AP embeds.
 BB_INC := -Ifirmware -Ifirmware/libc -Ifirmware/services -Ifirmware/player \
           -Ifirmware/drivers -Ifirmware/dsp
