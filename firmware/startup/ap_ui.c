@@ -119,6 +119,7 @@ static unsigned s_cable_edge_ms = 0x80000000u; /* last VBUS change (ap_ms) */
 static const ui_screen_t usb_choice_screen;    /* defined with the chooser */
 static int s_art_dirty;              /* new track: look up its cover      */
 static unsigned s_log_ms;            /* last periodic log flush (see loop) */
+static uint8_t s_log_failed;         /* the last auto flush did not write  */
 static unsigned s_batt_ms;           /* last battery poll (see loop) */
 static unsigned s_idle_ms;           /* last user input / last playing ms */
 static unsigned s_input_ms;          /* last key press (screen timeout)    */
@@ -3120,11 +3121,16 @@ void ap_ui_loop(void)
         /* Persist the RAM log without waiting for the USB cable (see the flush
          * policy above): only when there is something new, and eagerly before
          * the ring starts dropping lines. An idle player writes nothing. */
+        /* After a failed flush (card out, write error) the eager rule waits
+         * a second too: every retry logs its own "log flush" line, so retrying
+         * on every loop pass filled the ring with those lines and dropped
+         * the ones that explain the failure. */
         if (log_pending() > 0 &&
             ((unsigned)(now - s_log_ms) >= LOG_FLUSH_MS ||
-             log_pending() >= LOG_FLUSH_EAGER)) {
-            (void)log_flush("auto");
-            s_log_ms = now;              /* do not retry-storm on failure   */
+             (log_pending() >= LOG_FLUSH_EAGER &&
+              (!s_log_failed || (unsigned)(now - s_log_ms) >= 1000u)))) {
+            s_log_failed = log_flush("auto") != LOG_OK;
+            s_log_ms = now;
         }
 
         /* audio pump: the ring/IRQ feeder is non-blocking once full. The loop
