@@ -101,8 +101,11 @@ MEMORY
        SD card at mount (startup/apx.c). Not part of the flashed image.
        (16 KiB from 0x03046000 until the Bluetooth stack moved in; 31 KiB
        since the cover decoder state moved into the work region, v64;
-       35 KiB since mkdir's zero table and the log text buffer left .bss, v83.) */
-    FW_EXT  (rwx) : ORIGIN = 0x03041400, LENGTH = 0x00008C00   /* to 0x0304A000 */
+       35 KiB since mkdir's zero table and the log text buffer left .bss, v83.)
+       It runs past the 0x0304A000 ceiling up to 0x03050000: the boot loader
+       runs from a copy at 0x0304A000 only while it loads us, and it never
+       writes FW_EXT; apx_load() fills it long after entry. 59 KiB. */
+    FW_EXT  (rwx) : ORIGIN = 0x03041400, LENGTH = 0x0000EC00   /* to 0x03050000 */
 }
 
 /* ---- stacks ----------------------------------------------------------- */
