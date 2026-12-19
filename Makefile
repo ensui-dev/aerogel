@@ -332,6 +332,23 @@ COMMON_FLAGS := -mcpu=cortex-m3 -mthumb -mfloat-abi=soft -Os -Wall \
 # moved the aerogel.apx window down to make room for the Bluetooth stack.
 AP_CFLAGS    := $(COMMON_FLAGS) $(BOARD_CFLAGS) -DRECHORD_AP_BUILD -DAP_DEBUG_TOOLS=$(AP_DEBUG_TOOLS) $(if $(filter 1,$(AP_CRASH_TEST)),-DAP_CRASH_TEST=1) -DAP_MEM_PROBE=$(AP_MEM_PROBE) -DAP_MEM_OVERLAY=$(AP_MEM_OVERLAY) -DAP_CDC_OVERLAY=$(AP_CDC_OVERLAY) $(if $(filter 0,$(AP_LOCAL_DECODE)),-DRECHORD_AP_METADATA_ONLY=1) $(if $(filter ap30,$(BOARD)),-DLOG_BUFFER_LINES=16 -DLOG_LINE_MAX=128,-DLOG_BUFFER_LINES=40) -Ifirmware $(addprefix -I,$(AP_INCLUDE_DIRS))
 
+# AP30: link-time optimisation for every AP object that the linker script
+# does not place by file name. Those (.text2, aerogel.apx, sort.ovl, the
+# scratch region, ap_startup) stay plain objects: LTO's output files have
+# other names, so their code would silently land in .text. The list is read
+# from the script itself. Change flags = rebuild from clean (build.sh clean).
+ifeq ($(BOARD),ap30)
+AP_LD_NAMED := $(shell $(PYTHON) -c "import fnmatch, re, sys; g = set(re.findall(r'[*]([A-Za-z0-9_*]+)[.]o\b', open(sys.argv[1]).read())); print(' '.join(o for o in sys.argv[2:] if any(fnmatch.fnmatch(o.rsplit('/', 1)[-1][:-2], p) for p in g)))" $(AP_LDSCRIPT) $(CFW_OBJS))
+ifeq ($(strip $(AP_LD_NAMED)),)
+$(error AP30 LTO: no object names read from $(AP_LDSCRIPT) (is $(PYTHON) working?))
+endif
+$(filter-out $(AP_LD_NAMED),$(CFW_OBJS)): AP_CFLAGS += -flto
+AP_LDFLAGS += -flto -Os
+# Whether an object gets -flto depends on the script: recompile when it changes,
+# or an object newly placed by name would keep its LTO build and land in .text.
+$(CFW_OBJS): $(AP_LDSCRIPT)
+endif
+
 .PHONY: cfw-ap standalone-ap5m cdc-image verify-standalone clean-clone-check \
         test-dsp toolchain manifests compile-check clean
 
