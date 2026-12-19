@@ -46,6 +46,32 @@ static const char *const k_sorted[] = {
 };
 #define N_SORTED (sizeof k_sorted / sizeof k_sorted[0])
 
+/* SORT.IDX as the host backend stores it, whole: a visit that rewrote any
+ * slot shows up as a difference. */
+static unsigned char s_idx_a[FSORT_SLOTS * (512u + FSORT_MAX * 2u)];
+static unsigned char s_idx_b[sizeof s_idx_a];
+
+static void read_idx(unsigned char *buf)
+{
+    FILE *fp = fopen(".work/Internal/.rechord/SORT.IDX", "rb");
+
+    CHECK(fp != NULL && fread(buf, 1, sizeof s_idx_a, fp) == sizeof s_idx_a);
+    if (fp != NULL)
+        fclose(fp);
+}
+
+/* FNV-1a of a path, the hash SORT.IDX picks slots by. */
+static uint32_t path_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+
+    while (*s != '\0') {
+        h ^= (uint8_t)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
 static fs_dirent_t s_page[12];
 static uint16_t    s_raw[12];
 
@@ -154,6 +180,38 @@ int main(void)
     }
     (void)remove(".work/SD/Mix/Apricot.mp3");
     check_sorted("/SD/Mix", 4);
+
+    /* Two folders whose paths hash to the same slot both keep their order:
+     * going back and forth between them rewrites nothing. */
+    {
+        char other[32];
+        uint32_t want = path_hash("/SD/Mix") % FSORT_SLOTS, k = 0;
+
+        do
+            snprintf(other, sizeof other, "/SD/C%u", (unsigned)k++);
+        while (path_hash(other) % FSORT_SLOTS != want);
+        {
+            char host[48], file[48];
+
+            snprintf(host, sizeof host, ".work%s", other);
+            (void)mkdir(host, 0777);
+            snprintf(file, sizeof file, "%s/b.mp3", other);
+            put(file);
+            snprintf(file, sizeof file, "%s/a.mp3", other);
+            put(file);
+        }
+        CHECK(fsort_list(other, 0, s_page, s_raw, 12, &got, &total) == 1);
+        CHECK(got == 2 && strcmp(s_page[0].name, "a.mp3") == 0);
+        check_sorted("/SD/Mix", 12);
+        read_idx(s_idx_a);
+        CHECK(fsort_list(other, 0, s_page, s_raw, 12, &got, &total) == 1);
+        CHECK(got == 2 && strcmp(s_page[0].name, "a.mp3") == 0);
+        read_idx(s_idx_b);
+        CHECK(memcmp(s_idx_a, s_idx_b, sizeof s_idx_a) == 0);
+        check_sorted("/SD/Mix", 4);
+        read_idx(s_idx_b);
+        CHECK(memcmp(s_idx_a, s_idx_b, sizeof s_idx_a) == 0);
+    }
 
     /* The volume list is not a folder on the card: listing order. */
     CHECK(fsort_list("/", 0, s_page, s_raw, 12, &got, &total) == 0);

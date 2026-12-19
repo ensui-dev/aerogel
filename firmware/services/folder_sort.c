@@ -10,7 +10,9 @@
  * to kl - 2 bytes and NUL-terminated. kl shrinks with the folder size so the
  * keys always fit.
  *
- * SORT.IDX slot layout (FSORT_SLOT bytes, slot = path hash % FSORT_SLOTS):
+ * SORT.IDX slot layout (FSORT_SLOT bytes). A folder may use either slot of
+ * the pair 2 * (path hash % (FSORT_SLOTS / 2)) + 0 / 1; a new folder takes an
+ * empty one, else the one stored longer ago (fsort_hdr_t.seq):
  *
  *   [header: 512 bytes, fsort_hdr_t at its start] [order: FSORT_MAX x uint16]
  *
@@ -38,6 +40,7 @@ typedef struct {
     uint32_t count;                    /* entries in the folder            */
     uint32_t hash;                     /* listing hash (fsort_hash_ent)    */
     char     path[FSORT_PATH_CAP];     /* the folder the slot belongs to   */
+    uint32_t seq;                      /* store order (0 in older files)   */
 } fsort_hdr_t;
 
 typedef struct {
@@ -66,9 +69,10 @@ static uint32_t hash_ent(uint32_t h, const fs_dirent_t *e)
     return h * FNV_PRIME;
 }
 
+/* The first slot of the pair `dir` may use. */
 static uint32_t slot_of(const char *dir)
 {
-    return fnv(FNV_OFF, dir) % FSORT_SLOTS;
+    return fnv(FNV_OFF, dir) % (FSORT_SLOTS / 2u) * 2u;
 }
 
 /* "/" and "" list the volumes, which have no listing on the card. */
@@ -236,6 +240,17 @@ static int build(const char *dir, const fsort_mem_t *m, uint32_t total,
 
 /* ---- SORT.IDX ---------------------------------------------------------- */
 
+/* The header of slot `slot` into *h: 1 when it holds an order, else 0. */
+static int slot_head(fs_file_t *f, uint32_t slot, fsort_hdr_t *h)
+{
+    long off = (long)(slot * FSORT_SLOT);
+
+    return fs_file_size(f) == (long)FSORT_FILE && fs_seek(f, off) == off &&
+           fs_read(f, h, sizeof *h) == (long)sizeof *h &&
+           h->magic == FSORT_MAGIC && h->version == FSORT_VERSION &&
+           h->count <= FSORT_MAX;
+}
+
 /* Read slot `slot` into *h and its order into perm. 0 when the slot holds
  * `dir`, else < 0. */
 static int slot_load(uint32_t slot, const char *dir, fsort_hdr_t *h,
@@ -247,11 +262,7 @@ static int slot_load(uint32_t slot, const char *dir, fsort_hdr_t *h,
 
     if (f == 0)
         return FS_ERR_OPEN;
-    if (fs_file_size(f) == (long)FSORT_FILE && fs_seek(f, off) == off &&
-        fs_read(f, h, sizeof *h) == (long)sizeof *h &&
-        h->magic == FSORT_MAGIC && h->version == FSORT_VERSION &&
-        h->count <= FSORT_MAX &&
-        strncmp(h->path, dir, FSORT_PATH_CAP) == 0) {
+    if (slot_head(f, slot, h) && strncmp(h->path, dir, FSORT_PATH_CAP) == 0) {
         long want = (long)(h->count * 2u);
 
         ok = want == 0 ||
@@ -262,6 +273,11 @@ static int slot_load(uint32_t slot, const char *dir, fsort_hdr_t *h,
     return ok ? 0 : FS_ERR_OPEN;
 }
 
+/* 1 after SORT.IDX could not be grown to its full size (a full card): not
+ * tried again until the next start, sorting just isn't kept. Any other
+ * failure (an I/O error, no free file handle) is tried again next time. */
+static uint8_t s_no_room;
+
 /* SORT.IDX with its full size. Created (or repaired) by appending zeros from
  * `buf`. 0, or < 0 when the volume cannot be written. */
 static int file_ready(uint8_t *buf, uint32_t cap)
@@ -271,6 +287,8 @@ static int file_ready(uint8_t *buf, uint32_t cap)
 
     if (fs_size_file(FSORT_PATH, &size) == FS_OK && size == FSORT_FILE)
         return 0;
+    if (s_no_room)
+        return FS_ERR_IO;
     if (fs_ensure_file(FSORT_PATH, 0u, 0) != FS_OK ||
         fs_truncate(FSORT_PATH) != FS_OK)
         return FS_ERR_IO;
@@ -278,11 +296,47 @@ static int file_ready(uint8_t *buf, uint32_t cap)
     for (done = 0; done < FSORT_FILE; ) {
         uint32_t k = FSORT_FILE - done < cap ? FSORT_FILE - done : cap;
 
-        if (fs_append(FSORT_PATH, buf, k) != FS_OK)
+        if (fs_append(FSORT_PATH, buf, k) != FS_OK) {
+            (void)fs_truncate(FSORT_PATH);  /* give the space back */
+            s_no_room = 1;
             return FS_ERR_IO;
+        }
         done += k;
     }
     return 0;
+}
+
+/* Which slot of the pair from `slot` to write `dir` to: the one that holds
+ * it already, else an empty one, else the one stored longer ago. *seq = the
+ * store number for the new header. */
+static uint32_t slot_pick(uint32_t slot, const char *dir, uint32_t *seq)
+{
+    fs_file_t *f = fs_open_read(FSORT_PATH);
+    fsort_hdr_t h;
+    uint32_t w, pick = slot, rank, best = 0xFFFFFFFFu;
+
+    *seq = 1;
+    for (w = slot; w < slot + 2u; w++) {
+        if (f == 0 || !slot_head(f, w, &h)) {
+            rank = 0;                   /* empty: best choice */
+        } else {
+            if (h.seq >= *seq)
+                *seq = h.seq + 1u;
+            if (strncmp(h.path, dir, FSORT_PATH_CAP) == 0) {
+                pick = w;
+                best = 0;               /* its own slot: always this one */
+                continue;
+            }
+            rank = h.seq + 1u;
+        }
+        if (rank < best) {
+            best = rank;
+            pick = w;
+        }
+    }
+    if (f != 0)
+        fs_close(f);
+    return pick;
 }
 
 /* Store the order of `dir`. Best effort: a card that cannot be written still
@@ -291,12 +345,13 @@ static void slot_store(uint32_t slot, const char *dir, const fsort_mem_t *m,
                        uint32_t count, uint32_t hash)
 {
     fsort_hdr_t h;
-    uint32_t off = slot * FSORT_SLOT;
+    uint32_t off, seq;
     uint32_t zero = 0;
 
     if (strlen(dir) >= FSORT_PATH_CAP ||
         file_ready(m->rest, m->rest_bytes) != 0)
         return;
+    off = slot_pick(slot, dir, &seq) * FSORT_SLOT;
     if (fs_patch(FSORT_PATH, off, &zero, sizeof zero) != FS_OK)
         return;
     if (count > 0 && fs_patch(FSORT_PATH, off + FSORT_HDR, m->perm,
@@ -307,6 +362,7 @@ static void slot_store(uint32_t slot, const char *dir, const fsort_mem_t *m,
     h.version = FSORT_VERSION;
     h.count = count;
     h.hash = hash;
+    h.seq = seq;
     strncpy(h.path, dir, FSORT_PATH_CAP - 1u);
     (void)fs_patch(FSORT_PATH, off, &h, sizeof h);
 }
@@ -325,7 +381,8 @@ static int order_core(const char *dir, const fsort_mem_t *m, int have,
         return FS_ERR_IO;
     if (total > FSORT_MAX)
         return FS_ERR_UNSUPPORTED;
-    if (slot_load(slot, dir, &h, m->perm) == 0 &&
+    if ((slot_load(slot, dir, &h, m->perm) == 0 ||
+         slot_load(slot + 1u, dir, &h, m->perm) == 0) &&
         h.count == total && h.hash == hash) {
         *n = total;
         return 0;
@@ -388,7 +445,9 @@ int fsort_page(const char *dir, uint32_t start, fs_dirent_t *out,
     c.found = 0;
     c.n = 0;
     memset(&h, 0, sizeof h);
-    if (slot_load(slot_of(dir), dir, &h, m.perm) == 0 && start < h.count)
+    if ((slot_load(slot_of(dir), dir, &h, m.perm) == 0 ||
+         slot_load(slot_of(dir) + 1u, dir, &h, m.perm) == 0) &&
+        start < h.count)
         c.n = h.count - start < max ? h.count - start : max;
     if (walk(dir, m.chunk, &total, &hash, c.n ? page_visit : 0, &c) != 0)
         return FS_ERR_IO;

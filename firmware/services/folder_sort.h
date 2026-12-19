@@ -7,8 +7,9 @@
  * the shared scratch region and kept on the card:
  *
  *   /Internal/.rechord/SORT.IDX   FSORT_SLOTS fixed slots, one folder each
- *                                 (slot = hash of the folder path), created
- *                                 once and afterwards only rewritten in place
+ *                                 (either slot of a pair picked by a hash of
+ *                                 the folder path), created once and
+ *                                 afterwards only rewritten in place
  *
  * A slot holds the folder's entry count, a hash over its listing (names, the
  * folder flag, in listing order) and the sorted order as unsorted positions.
