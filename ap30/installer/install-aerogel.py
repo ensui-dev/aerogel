@@ -497,7 +497,18 @@ def offer_sdcard():
     say("  2. Plug it in and choose 'USB storage' on the player")
     say("     (or put its microSD card in a card reader).")
     while True:
-        ask("Press Enter when the card shows up in Finder: ")
+        try:
+            input("Press Enter when the card shows up in Finder: ")
+        except EOFError:
+            # No terminal to answer from (stdin closed or redirected): asking
+            # again would loop for ever, so say how to finish by hand.
+            print()
+            warn("No answer possible here (no terminal), so the SD card step is not done.")
+            say("Finish it later: run")
+            say("  python3 install-aerogel.py sdcard --sd /Volumes/<card>")
+            say("or copy the folder sd/.rechord from the release to the root of the card")
+            say("(it is hidden in Finder; Cmd+Shift+. shows it).")
+            return
         ok = False
         try:
             ok = do_sdcard()
