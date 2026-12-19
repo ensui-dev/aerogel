@@ -1025,13 +1025,16 @@ int ipc_b_pause(int paused)
     }
     sh_set(IPC_SH_STATE, g_paused ? IPC_SH_PAUSE : IPC_SH_RUN);
     if (!g_paused) {
+        /* Unmask + kick first, then fade in, as a start does: the ring kept
+         * the frames from before the pause and the volume is still at the
+         * pause's faded-out level, so the fade is heard (with the feeder
+         * held through it, the sound came back at full level at the end of
+         * the fade). On a still-dry ring the ISR masks itself again until
+         * B's next write re-arms it. */
+        rknano_i2s_hold(0);
         dac_delay_set_pump(bfs_poll);
         audio_output_fade_in();
         dac_delay_set_pump(0);
-        /* Unmask + kick once the stream has had the fade to refill the ring
-         * (the ISR masks itself again on a still-dry ring; B re-arms it on
-         * its next write). */
-        rknano_i2s_hold(0);
     }
     log_printf("ipc: pause %d ring %ld", paused ? 1 : 0,
                (long)(CTRL[IPC_SH_WR] - CTRL[IPC_SH_RD]) / 8);
