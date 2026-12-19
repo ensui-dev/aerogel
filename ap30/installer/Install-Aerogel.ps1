@@ -212,6 +212,14 @@ function New-Fw1Image($stock, [byte[]]$prog) {
     [Array]::Clear($img, $WIN_OFF, $len)
     [Array]::Copy($prog, 0, $img, $WIN_OFF, $prog.Length)
     # The boot loader enters through the first two words of module 0's data section.
+    # Images with code in the 0x03081000 hole carry these 8 bytes there already;
+    # never write over other code (see install-aerogel.py).
+    $at = $stock.DataOff - $WIN_OFF; $nz = $false; $diff = $false
+    for ($i = 0; $i -lt 8 -and $at + $i -lt $prog.Length; $i++) {
+        if ($prog[$at + $i] -ne 0) { $nz = $true }
+        if ($prog[$at + $i] -ne $prog[$i]) { $diff = $true }
+    }
+    if ($nz -and $diff) { Fail "this aerogel_ap30.bin has code where v$($stock.Ver) enters it; it needs a firmware built for that stock file." }
     [Array]::Copy($prog, 0, $img, $stock.DataOff, 8)
     return $img
 }

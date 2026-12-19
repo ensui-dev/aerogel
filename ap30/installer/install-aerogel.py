@@ -297,6 +297,13 @@ def new_fw1_image(stock, prog):
     img[WIN_OFF:WIN_OFF + n] = bytes(n)
     img[WIN_OFF:WIN_OFF + len(prog)] = prog
     # The boot loader enters through the first two words of module 0's data section.
+    # Images that put code in the 0x03081000 hole carry these 8 bytes there
+    # already; never write over other code (a stock file added to KNOWN
+    # whose data offset is not one of firmware_ap30.ld's ENTRY_x spots).
+    at = prog[stock["data_off"] - WIN_OFF:stock["data_off"] - WIN_OFF + 8]
+    if any(at) and at != prog[:8]:
+        fail("this aerogel_ap30.bin has code where v%s enters it; it needs a "
+             "firmware built for that stock file." % stock["ver"])
     img[stock["data_off"]:stock["data_off"] + 8] = prog[:8]
     return bytes(img)
 

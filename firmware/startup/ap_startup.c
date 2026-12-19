@@ -119,6 +119,18 @@ void ChainEntry(void)
 }
 #endif
 
+#ifdef BOARD_AP30
+/* The installer writes SP + reset at module 0's stock data offset, which is
+ * in the hole (firmware_ap30.ld ENTRY_A / ENTRY_B): the image carries the
+ * same two words there, so the hole's CRC does not change. */
+const uint32_t ap_entry_words_178[2]
+    __attribute__((section(".entry_words_178"), used)) = {
+    AP_INITIAL_MSP, (uint32_t)&PowerOn_Reset };
+const uint32_t ap_entry_words_183[2]
+    __attribute__((section(".entry_words_183"), used)) = {
+    AP_INITIAL_MSP, (uint32_t)&PowerOn_Reset };
+#endif
+
 /* ROM boot contract (verdict #19, matches reference + stock): the ROM copies
  * .data (scatter row 1, image right after row 0) to 0x03004000 and enters
  * through the vector table at its start - so .data must begin with one. */

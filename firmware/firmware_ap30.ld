@@ -1,7 +1,8 @@
 /*
  * ReChord AP linker script for the Hidizs AP30 (BOARD=ap30). Same layout as
  * firmware_ap.ld (Echo Mini) except the code ceiling: FW_CODE ends at
- * 0x03081000 and 0x03081000..0x03083000 is left as a hole.
+ * 0x03081000, and 0x03081000..0x03083000 holds code only from installs
+ * that switched entry 1 off (below).
  *
  * The AP30 boot loader (the IDB loader on the internal flash, not the chip
  * ROM) copies code + data and zeroes bss for entries 0, 1 AND 2 of the stock
@@ -17,9 +18,13 @@
  * two entry words the installer puts there are meaningful. So PowerOn_Reset
  * copies .data from its LMA on this board.
  *
- * Keep the hole for now: older installs still copy entry 1 into it, and the
- * two entry words above land in it too. Reclaiming it also needs entry 0's
- * data fields pointed at our real .data.
+ * The installer zeroes entry 1 since v1.4 (and always rewrites the module
+ * table with the image), so the hole now holds code, in three pieces around
+ * the two places the installer writes the entry words (HOLE_A..HOLE_C). The
+ * image carries the same 8 bytes there, so that write changes nothing.
+ * Main() checks the CRC of the hole (hole_expect_crc, patched in by
+ * build.sh) before anything in it runs, so an install whose table still
+ * copies entry 1 stops with a message instead of crashing.
  *
  * Original Echo Mini notes follow.
  *
@@ -76,6 +81,15 @@ MEMORY
        0x03087F8C and booted). Do NOT raise this to 0x0308C000 again. */
     FW_CODE (rx)  : ORIGIN = 0x03050000, LENGTH = 0x00031000   /* AP30: to 0x03081000 */
 
+    /* The 0x03081000..0x03083000 hole (see the top of this file). ENTRY_A
+       and ENTRY_B are module 0's stock data offset in the v1.7.8 and v1.8.3
+       tables (run addresses), where the installer writes SP + reset. */
+    HOLE_A  (rx)  : ORIGIN = 0x03081000, LENGTH = 0x00001300   /* to 0x03082300 */
+    ENTRY_A (r)   : ORIGIN = 0x03082300, LENGTH = 8            /* v1.7.8 */
+    HOLE_B  (rx)  : ORIGIN = 0x03082308, LENGTH = 0x000004C8   /* to 0x030827D0 */
+    ENTRY_B (r)   : ORIGIN = 0x030827D0, LENGTH = 8            /* v1.8.3 */
+    HOLE_C  (rx)  : ORIGIN = 0x030827D8, LENGTH = 0x00000828   /* to 0x03083000 */
+
     /* AP30: second code window past the hole. The loader copies the whole
        module-0 length (the installer sets it to cover this). On v1.7.8 the
        bigtest showed 0x03083000..0x03088000 arrives intact; only
@@ -129,6 +143,20 @@ SECTIONS
         KEEP(*(.vectors))
     } > FW_CODE
 
+    /* AP30: code in the hole. Nothing here may run before Main() has
+       checked the hole: Bluetooth, the 12 px font (only once FONT12.BIN is
+       loaded), the scratch owner, the aerogel.apx loader and two UI screens
+       all start later. Listed before .text2/.text so these input sections
+       match here. A piece that overflows fails the link; move an object. */
+    .hole_a : { *bt_proto.o(.text* .rodata*) *font12.o(.text* .rodata*) . = ALIGN(4); } > HOLE_A
+    .entry_a : { KEEP(*(.entry_words_178)) } > ENTRY_A
+    .hole_b : { *bt_gate.o(.text* .rodata*) *scratch.o(.text* .rodata*)
+                *alpha_screen.o(.text* .rodata*) . = ALIGN(4); } > HOLE_B
+    .entry_b : { KEEP(*(.entry_words_183)) } > ENTRY_B
+    .hole_c : { *apx.o(.text* .rodata*) *eq_screen.o(.text* .rodata*) . = ALIGN(4); } > HOLE_C
+    ASSERT(ADDR(.entry_a) == 0x03082300 && ADDR(.entry_b) == 0x030827D0,
+           "the entry words must sit where the installer writes them")
+
     /* AP30: the skin engine runs from the second window. Listed before .text
        so these input sections match here first. Nothing here may be needed
        before the ROM hands over (it is ordinary code, called from the UI). */
@@ -138,15 +166,11 @@ SECTIONS
         *theme_pkg.o(.text* .rodata*)
         *usb_dac_rknanoc.o(.text* .rodata*)   /* polled UAC2 DAC */
         *art_embed.o(.text* .rodata*)         /* cover art (embedded / folder) */
-        *font12.o(.text* .rodata*)            /* 12 px font (v70: jpeg_small moved to the apx) */
         /* m4a.o / ogg.o (MP4 / Ogg probes) live in FW_CODE: room for game_ap */
         *mp4_lite.o(.text* .rodata*)
-        *apx.o(.text* .rodata*)               /* aerogel.apx loader */
-        *bt_proto.o(.text* .rodata*)          /* Bluetooth frames (core) */
-        *bt_gate.o(.text* .rodata*)           /* Bluetooth gate to aerogel.apx */
         /* crash_record.o back in FW_CODE: room here for PNG covers in art_embed */
         *media_scan.o(.text* .rodata*)        /* index walk (cold; room for diagnostics) */
-        *scratch.o(.text* .rodata*)           /* scratch owner (room for the sort loader) */
+        /* font12, apx, bt_proto, bt_gate, scratch: in the hole (.hole_a..c) */
         . = ALIGN(4);
     } > FW_CODE2
 

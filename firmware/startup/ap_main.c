@@ -18,6 +18,7 @@
 #include "drivers/display.h"
 #include "drivers/cru_pll.h"   /* AP core clock: 24 MHz -> 200 MHz */
 #include "drivers/core_b.h"    /* BRNOMT-68 phase 1: Core B heartbeat */
+#include "player/ovl_abi.h"    /* ovl_crc32() */
 #include "ui/theme.h"       /* THEME_* geometry + palette (theme module) */
 
 #if AP_MEM_PROBE
@@ -31,6 +32,12 @@ void ap_ui_loop(void);   /* ap_ui.c */
 /* Boot card helpers (ap_ui.c): the same house style as every system card. */
 void ap_boot_splash(void);
 void ap_boot_step(int row, const char *k, const char *v, unsigned pct);
+
+#ifdef BOARD_AP30
+/* CRC-32 of 0x03081000..0x03083000 as built: ap30/tools/build.sh patches it
+ * in after the link (firmware_ap30.ld, the hole). */
+__attribute__((used)) const volatile uint32_t hole_expect_crc = 0u;
+#endif
 
 uint32_t Main(void)
 {
@@ -62,6 +69,33 @@ uint32_t Main(void)
     ap_clock_set_200mhz();
 
     display_init();
+
+#ifdef BOARD_AP30
+    /* Code in the 0x03081000 hole is only intact when the installer has
+     * switched off stock module 1 (v1.4 and later). Nothing in the hole has
+     * run yet; on an older install stop here instead of crashing. */
+    if (ovl_crc32((const uint8_t *)0x03081000u, 0x2000u) != hole_expect_crc) {
+        display_clear(0x0000u);
+        display_draw_text(16, 70, "Reinstall Aerogel with", 0xFFFFu, 0x0000u);
+        display_draw_text(16, 90, "the installer of this", 0xFFFFu, 0x0000u);
+        display_draw_text(16, 110, "release (v1.4 or later)", 0xFFFFu, 0x0000u);
+        /* On USB power the rail stays up: board_power_off() cannot end it */
+        display_draw_text(16, 142, "Power: switch off", 0x8410u, 0x0000u);
+        display_draw_text(16, 162, "(unplug USB first)", 0x8410u, 0x0000u);
+        display_flush_rows(0, DISPLAY_H - 1);
+        /* Released for 30 ms, then pressed for 30 ms: the release of the
+         * Power press that switched the player on must not count (bounce). */
+        {
+            int n;
+
+            for (n = 0; n < 3; panel_io_delay_ms(10))
+                n = keys_power() ? 0 : n + 1;
+            for (n = 0; n < 3; panel_io_delay_ms(10))
+                n = keys_power() ? n + 1 : 0;
+        }
+        board_power_off();
+    }
+#endif
 
     /* Boot card: title bar + version, then one row per bring-up step. Row 1
      * keeps the splash subtitle; the steps start at row 2. */

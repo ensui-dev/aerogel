@@ -22,10 +22,11 @@ fi
 
 make PYTHON="$PY" BOARD=ap30 CFW_BUILD_DIR="$OUT" "$OUT/rechord_ap.elf"
 
-# Module 0 load image: .vectors .text .data from 0x03050000 plus .text2 at
-# 0x03083000. objcopy zero-fills the 0x03081000..0x03083000 hole (where the
-# boot loader copies stock module 1 on older installs; keep it unused).
-arm-none-eabi-objcopy -O binary -j .vectors -j .text -j .data -j .text2 \
+# Module 0 load image: .vectors .text .data from 0x03050000, the code in the
+# 0x03081000..0x03083000 hole (three pieces around the two entry-word spots,
+# firmware_ap30.ld) and .text2 at 0x03083000. objcopy zero-fills the gaps.
+arm-none-eabi-objcopy -O binary -j .vectors -j .text -j .data \
+    -j .hole_a -j .entry_a -j .hole_b -j .entry_b -j .hole_c -j .text2 \
     "$OUT/rechord_ap.elf" "$OUT/aerogel_ap30.bin"
 
 # aerogel.apx (firmware/startup/apx.h): the FW_EXT code for the SD card.
@@ -67,6 +68,20 @@ if [ "$first" != "03004000" ]; then
     echo "aerogel_ap30.bin does not start with SP 0x03004000 (got $first)" >&2
     exit 1
 fi
+# The CRC of the hole as built (after every patch above), checked by Main()
+# before anything in the hole runs.
+"$PY" - "$OUT/aerogel_ap30.bin" \
+    "$(arm-none-eabi-nm "$OUT/rechord_ap.elf" | awk '$3 == "hole_expect_crc" {print $1}')" <<'PYEOF'
+import struct, sys, zlib
+b = bytearray(open(sys.argv[1], 'rb').read())
+crc = zlib.crc32(bytes(b[0x31000:0x33000])) & 0xFFFFFFFF
+off = int(sys.argv[2], 16) - 0x03050000
+assert 0x33000 <= len(b) and not 0x31000 <= off < 0x33000
+assert struct.unpack_from('<I', b, off)[0] == 0
+struct.pack_into('<I', b, off, crc)
+open(sys.argv[1], 'wb').write(b)
+print('hole 0x03081000..0x03083000: crc %08x' % crc)
+PYEOF
 ( cd "$OUT" && sha256sum aerogel_ap30.bin > aerogel_ap30.bin.sha256 )
 echo "$OUT/aerogel_ap30.bin: $size bytes, $(cut -d' ' -f1 "$OUT/aerogel_ap30.bin.sha256")"
 
