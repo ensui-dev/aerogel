@@ -85,6 +85,14 @@ MEMORY
        of FW_CODE2. */
     FW_CODE2 (rx) : ORIGIN = 0x03083000, LENGTH = 0x00005000   /* to 0x03088000 */
 
+    /* HI_RAM: RAM above the code windows, for buffers only (NOLOAD). The
+       boot loader keeps its variables and stack in 0x03088000..0x03090000
+       while it loads us, so nothing here may be loaded or zeroed by it; once
+       PowerOn_Reset runs it is ordinary RAM (the stock firmware runs overlay
+       code up to 0x0309F7CC). 0x03090000.. is the PMU SRAM. The top 16
+       bytes are left alone: the stock reboot path writes a flag there. */
+    HI_RAM  (rwx) : ORIGIN = 0x03088000, LENGTH = 0x00017FF0   /* to 0x0309FFF0 */
+
     /* FW_RAM: initialized data + bss.  Starts at the top of the main stack
        (SP = 0x03004000); the 16 KiB BELOW 0x03004000 is the stack zone
        0x03000000..0x03004000 and must never hold data.
@@ -212,6 +220,26 @@ SECTIONS
     } > FW_RAM AT> FW_CODE
     ASSERT(ap_ram_vectors == 0x03004000, "ROM enters via the VT at the start of .data")
 
+    /* ---- big buffers in HI_RAM (NOLOAD) ------------------------------- */
+    /* Zeroed by PowerOn_Reset like .bss. Only objects that are first used
+       after PowerOn_Reset may live here (see HI_RAM above). -fcommon makes
+       ap_stack and workbuf_region COMMON symbols. The stack grows down
+       towards FW_CODE2, whose code ends right below 0x03088000, and there
+       is no MPU: 2 KiB that nothing uses sit in between, so an overflow
+       lands there first. The whole stack stays in the system RAM. */
+    .hiram (NOLOAD) : ALIGN(8)
+    {
+        _hiram_start = .;
+        . += 0x800;                           /* stack overflow guard */
+        *ap_startup.o(.bss.ap_stack COMMON)   /* main stack, 10 KiB */
+        _ap_stack_top = .;
+        *art_embed.o(.bss.s_img)              /* cover thumbnail     */
+        *workbuf.o(.bss.workbuf_region COMMON)
+        . = ALIGN(4);
+        _hiram_end = .;
+    } > HI_RAM
+    ASSERT(_ap_stack_top <= 0x03090000, "ap_stack must end below the PMU SRAM (0x03090000)")
+
     /* ---- scratch region + sort.ovl (code loaded on demand) ------------ */
     /* The 32 KiB scratch region (services/scratch.c) and the Files sort
        (services/folder_sort.c) share one address: the sort is linked to run
@@ -220,7 +248,7 @@ SECTIONS
        working memory. Not part of the flashed image (build.sh extracts
        .ovl_sort); the LMA is a dummy outside the address map. The region is
        outside [_bss_start, _bss_end), so it is not zeroed at boot (no owner
-       relies on that). */
+       relies on that). Both live in HI_RAM, after .hiram. */
     OVERLAY ALIGN(8) : AT (0x70000000)
     {
         .scratch_ram
@@ -236,14 +264,14 @@ SECTIONS
             . = ALIGN(4);
             _ovl_sort_end = .;
         }
-    } > FW_RAM
+    } > HI_RAM
     ASSERT(SIZEOF(.scratch_ram) == 32768, "the scratch region must be .scratch_ram")
     ASSERT(SIZEOF(.ovl_sort) <= 4096, "sort.ovl: at most 4 KiB (browser_play_folder needs the rest)")
 
     /* ---- SYS_DATA: zero-initialized data (bounded, NOLOAD) ----------- */
     /* PowerOn_Reset zeroes exactly [_bss_start, _bss_end); keep this span
        tight and 4-byte aligned at both ends (the clear loop is word-wise). */
-    .bss ALIGN(4) (NOLOAD) :
+    .bss (NOLOAD) : ALIGN(4)   /* not ".bss ALIGN(4) (NOLOAD) :": that would take '.' from HI_RAM */
     {
         . = ALIGN(4);
         _bss_start = .;

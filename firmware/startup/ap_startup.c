@@ -84,13 +84,21 @@ void PowerOn_Reset(void)
     uint32_t *p = &_bss_start;
     while (p < &_bss_end)
         *p++ = 0;
+#ifdef BOARD_AP30
+    {
+        /* The big buffers above the code windows (firmware_ap30.ld .hiram). */
+        extern uint32_t _hiram_start, _hiram_end;
+        for (p = &_hiram_start; p < &_hiram_end; )
+            *p++ = 0;
+    }
+#endif
     SCB_VTOR = (uint32_t)&ap_vectors;   /* our table, 256-aligned */
     __asm__ volatile("dsb; isb" ::: "memory");
 #ifdef BOARD_AP30
     /* AP30 field crashes: something that is NOT the CPU (a DWT watchpoint
      * saw no CPU write) zeroes words around 0x03003C54 / 0x03003CCC — a
-     * DMA engine the ROM or loader left pointing there. Run on a stack in
-     * .bss instead; the old zone is left unused. */
+     * DMA engine the ROM or loader left pointing there. Run on ap_stack
+     * instead (in HI_RAM, firmware_ap30.ld); the old zone is left unused. */
     __asm__ volatile("mov sp, %0\n"
                      "bl  Main\n"
                      :: "r"(&ap_stack[AP_STACK_WORDS]) : "memory");
