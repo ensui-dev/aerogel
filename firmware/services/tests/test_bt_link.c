@@ -13,6 +13,7 @@
 #include "bt_link.h"
 #include "bt_store.h"
 #include "fs_host.h"
+#include "log.h"
 #include "../../drivers/bt_hw.h"
 #include "../../player/player.h"
 
@@ -481,6 +482,172 @@ static void test_slow_pairing_not_interrupted(void)
     CHECK_EQI(bt_link_state()->state, BT_STATE_CONNECTED, "link came up");
 }
 
+/* The guard after a link / stream change drops the module's own play/pause
+ * reports ("CC" right after CLOK = the link came up); it must not hold them
+ * back and replay them as button presses when it ends. */
+static void test_guarded_report_dropped(void)
+{
+    int plays, pauses;
+
+    TEST("bt_link: a report inside the guard is not replayed later");
+
+    fresh();
+    remove(".work/bt/Internal/.rechord/BT");
+    bt_link_init(0);
+    bt_link_set_enabled(1, 1000);
+    feed("CV1", 1002);
+    feed("CS10" "\x21\x22\x23\x24\x25\x26" "Car1", 2000);
+    bt_link_connect(0, 3000);
+    feed("CLOK", 3100);
+    feed("CC", 3200);                  /* link up, reported as playing */
+    CHECK_EQI(bt_link_state()->state, BT_STATE_CONNECTED, "connected");
+    plays = s_plays;
+    pauses = s_pauses;
+    bt_link_service(3200 + 4000);      /* guard over */
+    bt_link_service(3200 + 4100);
+    CHECK_EQI(s_plays - plays, 0, "no play 3 s after the link came up");
+    CHECK_EQI(s_pauses - pauses, 0, "no pause either");
+}
+
+/* A power cycle of the module (idle-off, USB park, off/on) resets its button
+ * counters: the policy must not read that as presses. */
+static void test_power_cycle_no_phantom_buttons(void)
+{
+    unsigned long t;
+    int nexts, pauses, plays, prevs;
+
+    TEST("bt_link: module power cycle fires no headphone button");
+
+    fresh();
+    remove(".work/bt/Internal/.rechord/BT");
+    bt_link_init(0);
+    bt_link_set_enabled(1, 1000);
+    feed("CV1", 1002);
+    feed("CS10" "\x31\x32\x33\x34\x35\x36" "Buds", 2000);
+    bt_link_connect(0, 3000);
+    feed("CLOK", 3100);
+    feed("CHOK", 3200);
+    CHECK_EQI(bt_link_state()->state, BT_STATE_CONNECTED, "connected");
+    feed("CB", 10000);                 /* a real next press */
+    feed("CP", 20000);                 /* the headphones report paused */
+    feed("CT", 30000);                 /* link gone */
+    bt_link_screen_closed(30000);
+    t = 30000 + BT_IDLE_OFF_MS + 10;
+    bt_link_service(t);
+    CHECK_EQI(s_hw_on, 0, "idle-off");
+
+    nexts = s_nexts; pauses = s_pauses; plays = s_plays; prevs = s_prevs;
+    s_player_state = PLAYER_PLAYING;   /* the user presses play in the car */
+    bt_link_service(t + 1000);         /* woken by play */
+    CHECK_EQI(s_hw_on, 1, "woken by play");
+    feed("CV1", t + 1100);
+    bt_link_service(t + 1200);
+    CHECK_EQI(s_nexts - nexts, 0, "no phantom next after the wake");
+    CHECK_EQI(s_pauses - pauses, 0, "the play just pressed is not paused");
+    CHECK_EQI(s_plays - plays + s_prevs - prevs, 0, "nothing else either");
+    s_player_state = PLAYER_STOPPED;
+}
+
+/* "Search" while a link is up is not queued until the link drops (it held
+ * auto-connect off for 65 s right when the headphones should reconnect). */
+static void test_search_while_connected(void)
+{
+    TEST("bt_link: search while connected is not replayed on link loss");
+
+    fresh();
+    remove(".work/bt/Internal/.rechord/BT");
+    bt_link_init(0);
+    bt_link_set_enabled(1, 1000);
+    feed("CV1", 1002);
+    feed("CS10" "\x41\x42\x43\x44\x45\x46" "Buds", 2000);
+    bt_link_connect(0, 3000);
+    feed("CLOK", 3100);
+    feed("CHOK", 3200);
+    CHECK_EQI(bt_link_state()->state, BT_STATE_CONNECTED, "connected");
+    reset_io();
+    bt_link_scan(5000);
+    CHECK(!sent_has("CS00", 4), "no search while connected");
+    feed("CT", 60000);                 /* a minute later: the link drops */
+    reset_io();
+    bt_link_service(61000);
+    CHECK_EQI(bt_link_state()->state, BT_STATE_READY, "ready");
+    CHECK(!sent_has("CS00", 4), "no search started on its own");
+    reset_io();
+    bt_link_service(66000);
+    CHECK(sent_has("CL06", 4), "reconnect is tried instead");
+}
+
+static int discard_log(const char *path, const char *text, unsigned len)
+{
+    (void)path; (void)text; (void)len;
+    return 0;
+}
+
+static int count_in_log(const char *needle)
+{
+    static char buf[4096];
+    int n = 0;
+    const char *p = buf;
+
+    log_tail(buf, (int)sizeof buf);
+    while ((p = strstr(p, needle)) != 0) {
+        n++;
+        p += strlen(needle);
+    }
+    return n;
+}
+
+/* A link to a device that is not first in the list is handled once (it used
+ * to run on_connected twice: a second save and a second log line). */
+static void test_connect_handled_once(void)
+{
+    int before;
+
+    TEST("bt_link: a new link is handled once");
+
+    seed_two();                        /* Buds, Speaker */
+    bt_link_connect(1, 1000);          /* Speaker */
+    feed("CLOK", 1100);
+    log_set_writer(discard_log);
+    (void)log_flush(0);                /* empty ring: count from here */
+    before = count_in_log("bt: connected");
+    feed("CQO13" "\x11\x22\x33\x44\x55\x66" "Speaker", 1200);
+    bt_link_service(1300);
+    bt_link_service(1400);
+    CHECK_EQI(bt_link_state()->state, BT_STATE_CONNECTED, "connected");
+    CHECK_EQI(bt_link_state()->connected, 0, "promoted to the front");
+    CHECK_EQI(count_in_log("bt: connected") - before, 1, "handled once");
+}
+
+/* A link that lasted longer than BT_IDLE_OFF_MS drops (car switched off,
+ * earbuds briefly out of range): the 5 minutes count from the disconnect,
+ * so the module stays on and tries to reconnect. */
+static void test_long_link_drop_reconnects(void)
+{
+    unsigned long t;
+
+    TEST("bt_link: a long link that drops is reconnected, not idled off");
+
+    fresh();
+    remove(".work/bt/Internal/.rechord/BT");
+    bt_link_init(0);
+    bt_link_set_enabled(1, 1000);
+    bt_link_screen_closed(1000);
+    feed("CV1", 1002);
+    feed("CS10" "\x51\x52\x53\x54\x55\x56" "Buds", 2000);
+    bt_link_connect(0, 3000);
+    feed("CLOK", 3100);
+    feed("CHOK", 3200);
+    CHECK_EQI(bt_link_state()->state, BT_STATE_CONNECTED, "connected");
+    t = 3200 + 2 * BT_IDLE_OFF_MS;     /* ten minutes of listening */
+    bt_link_service(t);
+    feed("CT", t + 10);                /* the link drops */
+    CHECK_EQI(s_hw_on, 1, "module still on right after the drop");
+    reset_io();
+    bt_link_service(t + 10 + BT_RETRY_MS + 100);
+    CHECK(sent_has("CL06", 4), "reconnect attempted");
+}
+
 int main(void)
 {
     mkdir(".work", 0777);
@@ -507,6 +674,11 @@ int main(void)
     test_slow_pairing_not_interrupted();
     test_idle_wake_on_play();
     test_late_identified_link();
+    test_long_link_drop_reconnects();
+    test_guarded_report_dropped();
+    test_power_cycle_no_phantom_buttons();
+    test_search_while_connected();
+    test_connect_handled_once();
 
     if (s_failures == 0) {
         printf("test_bt_link: OK\n");

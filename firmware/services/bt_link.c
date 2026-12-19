@@ -121,6 +121,8 @@ static void module_on(unsigned long now)
     s_last_state = BT_STATE_STARTING;
     s_idle_since = now;
     s_last_attempt = now;
+    /* Its button counts restart at 0: the guard drops that change. */
+    s_ignore_remote_until = now + BT_REMOTE_GUARD_MS;
     log_printf("bt: on");
 }
 
@@ -132,17 +134,18 @@ static void module_off(void)
     s_last_state = BT_STATE_OFF;
     s_stream_wanted = 0;
     s_pending_target = -1;
+    s_scan_pending = 0;
 }
 
 /* ---- state changes ------------------------------------------------------ */
 
 static void on_connected(unsigned long now)
 {
-    s_last_connected = s_bt.connected;
     if (s_bt.connected >= 0) {
         bt_proto_mark_saved(&s_bt, s_bt.connected);
         bt_proto_promote_device(&s_bt, s_bt.connected);
     }
+    s_last_connected = s_bt.connected;   /* after the move to the front */
     {
         const bt_device_t *d = bt_proto_connected(&s_bt);
     s_dirty = 1;
@@ -164,6 +167,7 @@ static void on_link_lost(unsigned long now)
     s_stream_wanted = 0;
     s_last_connected = -1;
     s_last_attempt = now;
+    s_idle_since = now;          /* BT_IDLE_OFF_MS counts from the disconnect */
     s_ignore_remote_until = now + BT_REMOTE_GUARD_MS;
     log_printf("bt: disconnected");
 }
@@ -207,34 +211,39 @@ static void handle_remote(unsigned long now)
     uint8_t pauses = s_bt.remote_pauses;
     uint8_t nexts = s_bt.remote_nexts;
     uint8_t prevs = s_bt.remote_prevs;
+    int guarded = now < s_ignore_remote_until;
+    int next = nexts != s_remote_nexts, prev = prevs != s_remote_prevs;
+    int pause = pauses != s_remote_pauses, play = plays != s_remote_plays;
 
-    if (now < s_ignore_remote_until)
+    /* Inside the guard the reports are the module's own (link up, stream
+     * change): drop them, do not replay them once the guard ends. */
+    s_remote_plays = plays;
+    s_remote_pauses = pauses;
+    s_remote_nexts = nexts;
+    s_remote_prevs = prevs;
+    if (guarded)
         return;
-    if (nexts != s_remote_nexts) {
+    if (next) {
         if (player_next != 0)
             (void)player_next();
         log_printf("bt: remote next");
         s_ignore_remote_until = now + BT_REMOTE_GUARD_MS;
-    } else if (prevs != s_remote_prevs) {
+    } else if (prev) {
         if (player_prev != 0)
             (void)player_prev();
         log_printf("bt: remote prev");
         s_ignore_remote_until = now + BT_REMOTE_GUARD_MS;
-    } else if (pauses != s_remote_pauses) {
+    } else if (pause) {
         if (player_pause != 0)
             (void)player_pause();
         log_printf("bt: remote pause");
         s_ignore_remote_until = now + BT_REMOTE_GUARD_MS;
-    } else if (plays != s_remote_plays) {
+    } else if (play) {
         if (player_play != 0)
             (void)player_play();
         log_printf("bt: remote play");
         s_ignore_remote_until = now + BT_REMOTE_GUARD_MS;
     }
-    s_remote_plays = s_bt.remote_plays;
-    s_remote_pauses = s_bt.remote_pauses;
-    s_remote_nexts = s_bt.remote_nexts;
-    s_remote_prevs = s_bt.remote_prevs;
 }
 
 /* ---- service ------------------------------------------------------------ */
@@ -470,7 +479,9 @@ void bt_link_set_display(int on, unsigned long now)
 
 void bt_link_scan(unsigned long now)
 {
-    if (!s_on)
+    /* Connected: nothing to queue (it used to start a search, and hold
+     * auto-connect off for 65 s, whenever the link dropped later). */
+    if (!s_on || s_bt.state == BT_STATE_CONNECTED)
         return;
     s_idle_off = 0;
     s_idle_since = now;
@@ -491,7 +502,7 @@ void bt_link_scan(unsigned long now)
     }
     if (s_bt.state == BT_STATE_READY)
         start_scan(now);
-    else
+    else if (s_bt.state == BT_STATE_STARTING)
         s_scan_pending = 1, s_scan_at = now;   /* starting: once ready */
 }
 
