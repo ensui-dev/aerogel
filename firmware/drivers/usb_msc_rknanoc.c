@@ -89,8 +89,13 @@ static uint8_t s_cfg[32] = {
 };
 static const uint8_t k_inquiry[36] = {
     0x00, 0x80, 0x02, 0x02, 31, 0, 0, 0,
+#ifdef BOARD_AP30
+    'A', 'e', 'r', 'o', 'g', 'e', 'l', ' ',
+    'A', 'P', '3', '0', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
+#else
     'R', 'e', 'C', 'h', 'o', 'r', 'd', ' ',
     'E', 'C', 'H', 'O', ' ', 'M', 'I', 'N', 'I', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
+#endif
     '0', '.', '1', ' ',
 };
 static const uint8_t k_mode6[4] = { 3, 0, 0, 0 };
