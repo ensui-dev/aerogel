@@ -69,14 +69,18 @@ static long bcio_read(void *ctx, void *buf, long len)
     uint32_t w0 = 0;
     int waiting = 0;
     int first = 1;
+    volatile uint32_t *const eof = &CTRL[s_w[W_EOF]];
+    volatile uint32_t *const opn = &CTRL[s_w[W_OPEN]];
+    volatile uint32_t *const rdp = &CTRL[s_w[W_RD]];
+    volatile uint32_t *const wrp = &CTRL[s_w[W_WR]];
 
     (void)ctx;
     if (buf == 0 || len <= 0)
         return (len == 0) ? 0 : -1;
 
     while (got < len) {
-        uint32_t rd = CTRL[s_w[W_RD]];
-        uint32_t wr = CTRL[s_w[W_WR]];
+        uint32_t rd = *rdp;
+        uint32_t wr = *wrp;
         uint32_t avail = wr - rd;
         uint32_t pos, n;
 
@@ -90,9 +94,16 @@ static long bcio_read(void *ctx, void *buf, long len)
                 waiting = 1;
                 w0 = bt_now();
             }
-            /* End of file, or A stopped serving. */
-            if (CTRL[s_w[W_EOF]] || !CTRL[s_w[W_OPEN]])
-                break;
+            /* End of file, or A stopped serving. A publishes the last WR
+             * just before EOF: look at WR again after the flag, or a final
+             * refill landing between the two loads above is lost (an MP4
+             * with moov at the end then fails to open). */
+            if (*eof || !*opn) {
+                dmb();
+                if (*wrp == rd)
+                    break;
+                continue;
+            }
             /* BOUNDED wait: a read that never returns would wedge the command
              * channel (A blocks in b_cmd_wait for this core's ACK) — the
              * field symptom was "cmd 1 no ack after ~1500 ms" plus silence.
@@ -134,7 +145,7 @@ static long bcio_read(void *ctx, void *buf, long len)
         rd += n;
         got += (long)n;
         dmb();
-        CTRL[s_w[W_RD]] = rd;            /* publish the consumed cursor */
+        *rdp = rd;                       /* publish the consumed cursor */
         dmb();
     }
     if (waiting)                         /* EOF / stall exit */
