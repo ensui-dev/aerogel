@@ -182,6 +182,51 @@ int audio_output_init(void)
 
 /* ---- bring-up (VERBATIM dac_init body, commit c5d571f) ------------------- */
 
+#ifdef BOARD_AP30
+/* The constant CS43198 writes of the AP30 bring-up, in order, as
+ * (MAP address << 8) | value: a table walk is smaller than one call per write
+ * (same writes, same order, return values ignored as before). */
+#define DAC_W(map, val) ((uint32_t)(map) << 8 | (uint8_t)(val))
+static const uint32_t k_dac_regs2[] = {
+    DAC_W(0x000F0010, 0xE7),
+    DAC_W(0x00020000, 0xF6),        /* parked powered down         */
+    DAC_W(0x0001000C, 0x04),        /* ASP 32-bit slots            */
+    DAC_W(0x00040010, 0x01),
+    DAC_W(0x00040011, 0x00),
+    DAC_W(0x00040012, 0x08),
+    DAC_W(0x00040013, 0x00),
+    DAC_W(0x00040014, 0x1F),
+    DAC_W(0x00040015, 0x00),
+    DAC_W(0x00040016, 0x3F),
+    DAC_W(0x00040017, 0x00),
+    DAC_W(0x00040018, 0x0C),
+    DAC_W(0x00040019, 0x0A),
+    DAC_W(0x00050000, 0x00),
+    DAC_W(0x00050001, 0x00),
+    DAC_W(0x0005000A, 0x07),        /* ch A: 32-bit, slot phase 0  */
+    DAC_W(0x0005000B, 0x0F),        /* ch B: 32-bit, slot phase 1  */
+};
+static const uint32_t k_dac_regs3[] = {
+    DAC_W(0x000D0000, 0x04),
+    DAC_W(0x000D0001, 0x00),
+    DAC_W(0x000F0010, 0x87),
+    DAC_W(0x000F0011, 0x07),
+    DAC_W(0x00010006, 0x04),
+    DAC_W(0x0001000D, 0x02),
+    DAC_W(0x00010010, 0x99),
+    DAC_W(0x00180000, 0x45),
+    DAC_W(0x00010010, 0x00),
+};
+
+static void dac_write_list(const uint32_t *t, unsigned n)
+{
+    while (n--) {
+        (void)dac_map_write(*t >> 8, (uint8_t)*t);
+        t++;
+    }
+}
+#endif
+
 static int ao_configure_rate(uint32_t rate_hz)
 {
     const dac_rate_t *rt = 0;
@@ -254,23 +299,7 @@ static int ao_configure_rate(uint32_t rate_hz)
     }
 
     s_step = DAC_STEP_DAC_REGS2;
-    dac_map_write(0x000F0010, 0xE7);
-    dac_map_write(0x00020000, 0xF6);        /* parked powered down         */
-    dac_map_write(0x0001000C, 0x04);        /* ASP 32-bit slots            */
-    dac_map_write(0x00040010, 0x01);
-    dac_map_write(0x00040011, 0x00);
-    dac_map_write(0x00040012, 0x08);
-    dac_map_write(0x00040013, 0x00);
-    dac_map_write(0x00040014, 0x1F);
-    dac_map_write(0x00040015, 0x00);
-    dac_map_write(0x00040016, 0x3F);
-    dac_map_write(0x00040017, 0x00);
-    dac_map_write(0x00040018, 0x0C);
-    dac_map_write(0x00040019, 0x0A);
-    dac_map_write(0x00050000, 0x00);
-    dac_map_write(0x00050001, 0x00);
-    dac_map_write(0x0005000A, 0x07);        /* ch A: 32-bit, slot phase 0  */
-    dac_map_write(0x0005000B, 0x0F);        /* ch B: 32-bit, slot phase 1  */
+    dac_write_list(k_dac_regs2, sizeof k_dac_regs2 / sizeof k_dac_regs2[0]);
     dac_map_write(0x00090000, dac_filter_get(s_filter)->reg);
     dac_volume_set(0xFF);                   /* MUTED (stock: 0 dB)         */
     dac_map_write(0x00090003, 0xEC);
@@ -280,15 +309,7 @@ static int ao_configure_rate(uint32_t rate_hz)
     dac_map_write(0x000B0000, 0x1E);
     dac_delay_ms(80);
     dac_map_write(0x00080000, ao_hp_ctl1());   /* gain: written while PDN_HP */
-    dac_map_write(0x000D0000, 0x04);
-    dac_map_write(0x000D0001, 0x00);
-    dac_map_write(0x000F0010, 0x87);
-    dac_map_write(0x000F0011, 0x07);
-    dac_map_write(0x00010006, 0x04);
-    dac_map_write(0x0001000D, 0x02);
-    dac_map_write(0x00010010, 0x99);
-    dac_map_write(0x00180000, 0x45);
-    dac_map_write(0x00010010, 0x00);
+    dac_write_list(k_dac_regs3, sizeof k_dac_regs3 / sizeof k_dac_regs3[0]);
     dac_pdn_up(0x40);                       /* PDN_ASP off                 */
     dac_map_write(0x00010010, 0x99);
     dac_map_write(0x00080032, 0x20);
