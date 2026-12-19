@@ -196,9 +196,10 @@ SECTIONS
 
     .text : ALIGN(4)   /* not ".text ALIGN(4) :": that would take '.' from .text2 */
     {
-        /* folder_sort, browser_folder: not flashed, they run from sort.ovl */
-        *(EXCLUDE_FILE(*folder_sort.o *folder_sort_hdr.o *browser_folder.o) .text*)
-        *(EXCLUDE_FILE(*folder_sort.o *folder_sort_hdr.o *browser_folder.o) .rodata*)
+        /* folder_sort, browser_folder: not flashed, they run from sort.ovl;
+           art_png_a: from png_a.ovl */
+        *(EXCLUDE_FILE(*folder_sort.o *folder_sort_hdr.o *browser_folder.o *art_png_a.o) .text*)
+        *(EXCLUDE_FILE(*folder_sort.o *folder_sort_hdr.o *browser_folder.o *art_png_a.o) .rodata*)
         /* unwind metadata emitted by the ARM EABI compiler */
         *(.ARM.extab*)
         *(.ARM.exidx*)
@@ -275,10 +276,34 @@ SECTIONS
     {
         . = ALIGN(4);
         _bss_start = .;
-        *(.bss*)
-        *(COMMON)
+        *(EXCLUDE_FILE(*art_png_a.o) .bss*)   /* png_a.ovl's state: .ovl_png_bss */
+        *(EXCLUDE_FILE(*art_png_a.o) COMMON)
         . = ALIGN(4);
         _bss_end = .;
+    } > FW_RAM
+
+    /* ---- png_a.ovl: PNG covers decoded on core A (loaded on demand) --- */
+    /* services/art_png_a.c (firmware/ovl/png's decoder built for core A)
+       runs from the RAM after .bss, with its state behind it: the 32 KiB
+       inflate window, one 16 KiB scanline, the input buffer and a 16-row
+       output band. art_png.c loads /.rechord/png_a.ovl here before the first
+       cover it decodes; nothing else uses this RAM, so the code stays.
+       Not part of the flashed image (build.sh extracts .ovl_png); the LMA
+       is a dummy outside the address map. The state is NOLOAD: art_png.c
+       zeroes it once the code is loaded. */
+    .ovl_png : AT (0x71000000) ALIGN(8)
+    {
+        _ovl_png_start = .;
+        KEEP(*(.ovl_png_hdr))
+        *art_png_a.o(.text* .rodata*)
+        . = ALIGN(4);
+        _ovl_png_load_end = .;
+    } > FW_RAM
+    .ovl_png_bss (NOLOAD) :
+    {
+        *art_png_a.o(.bss* COMMON)
+        . = ALIGN(4);
+        _ovl_png_end = .;
     } > FW_RAM
 
     /* Remaining SRAM between .bss and the top of FW_RAM is the heap

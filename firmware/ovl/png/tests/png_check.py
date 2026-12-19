@@ -6,7 +6,10 @@ stored / fixed / dynamic deflate blocks; embeds one inside other bytes to
 test the offset; decodes each with png_host and compares the thumbnail with
 a Pillow box-filter reference (mean abs error per channel, RGB565 units).
 
-  python png_check.py <png_host.exe> <workdir>
+  python png_check.py <png_host.exe> <workdir> [--core-a]
+
+--core-a: png_host built with -DPNG_CORE_A (the core A decoder), which leaves
+interlaced files to core B (rc 4, ART_ERR_SIZE).
 """
 import io
 import os
@@ -160,6 +163,7 @@ def err(a, b):
 
 def main():
     exe, work = sys.argv[1], sys.argv[2]
+    core_a = "--core-a" in sys.argv[3:]
     os.makedirs(work, exist_ok=True)
     cases = []
     for (w, h) in [(500, 500), (37, 53), (112, 112), (1200, 640), (113, 999), (1, 1)]:
@@ -226,6 +230,9 @@ def main():
         path = os.path.join(work, f"c{i}.bin")
         open(path, "wb").write(data)
         got, msg = decode(exe, path, off, work)
+        if got is None and core_a and interlace and msg.endswith("rc 4"):
+            print(f"ok   {name:22s} off {off:5d} {msg:18s} left to core B")
+            continue
         if got is None:
             print(f"FAIL {name}: {msg}")
             fails += 1

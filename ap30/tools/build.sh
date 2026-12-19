@@ -35,6 +35,28 @@ arm-none-eabi-objcopy -O binary -j .vectors -j .text -j .data -j .text2 \
 # the scratch region. Same header and CRC scheme as aerogel.apx.
 arm-none-eabi-objcopy -O binary -j .apx "$OUT/rechord_ap.elf" "$OUT/aerogel.apx"
 arm-none-eabi-objcopy -O binary -j .ovl_sort "$OUT/rechord_ap.elf" "$OUT/sort.ovl"
+# png_a.ovl (services/art_png.h): the PNG cover decoder for core A, loaded on
+# demand. Same header; its CRC goes into aerogel.apx (pnga_expect_crc, read by
+# art_png.c), before aerogel.apx itself is stamped below.
+arm-none-eabi-objcopy -O binary -j .ovl_png "$OUT/rechord_ap.elf" "$OUT/png_a.ovl"
+"$PY" - "$OUT/png_a.ovl" "$OUT/aerogel.apx" \
+    "$(arm-none-eabi-nm "$OUT/rechord_ap.elf" | awk '$3 == "pnga_expect_crc" {print $1}')" \
+    "$(arm-none-eabi-nm "$OUT/rechord_ap.elf" | awk '$3 == "_apx_start" {print $1}')" <<'PYEOF'
+import struct, sys, zlib, os
+ovl, apx = sys.argv[1], sys.argv[2]
+addr, base = int(sys.argv[3], 16), int(sys.argv[4], 16)
+a = bytearray(open(ovl, 'rb').read())
+assert struct.unpack_from('<I', a, 0)[0] == 0x41474E50, 'header of ' + ovl
+crc = zlib.crc32(bytes(a[16:])) & 0xFFFFFFFF
+struct.pack_into('<I', a, 12, crc)
+open(ovl, 'wb').write(a)
+b = bytearray(open(apx, 'rb').read())
+off = addr - base
+assert 0 <= off <= len(b) - 4 and struct.unpack_from('<I', b, off)[0] == 0
+struct.pack_into('<I', b, off, crc)
+open(apx, 'wb').write(b)
+print('%s: %d bytes, crc %08x' % (os.path.basename(ovl), len(a), crc))
+PYEOF
 stamp() {   # stamp <image file> <header magic> <firmware symbol for the CRC>
     local addr
     addr=$(arm-none-eabi-nm "$OUT/rechord_ap.elf" | awk -v s="$3" '$3 == s {print $1}')

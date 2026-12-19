@@ -97,9 +97,12 @@ release as the firmware.
 
 ### No album art
 
-- **PNG cover:** it appears the first time you pause or stop that track (or
-  after **Rebuild index** while stopped). Check that
-  `.rechord/codecs/png.bin` is on the card (**Set up the SD card**).
+- **PNG cover:** a new one appears a few seconds after the track starts
+  (longer for a large PNG). Interlaced or very wide PNGs, and every PNG on a
+  card without `.rechord/png_a.ovl`, appear the first time you pause or stop
+  that track (or after **Rebuild index** while stopped). Check that
+  `.rechord/png_a.ovl` and `.rechord/codecs/png.bin` are on the card (**Set up
+  the SD card**).
 - **M4A, Ogg, Opus or WAV:** covers inside these files are not read. Put a
   `cover.jpg` (baseline JPEG, about 500×500) in the album folder.
 - An MP3 tag written with ID3 "unsynchronisation" or a compressed picture

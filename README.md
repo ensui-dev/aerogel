@@ -130,10 +130,11 @@ big ones are noted for when memory is freed.
   supported.
 - **FLAC blocks up to 16384 samples** (every common encoder setting).
   32768-sample blocks are refused.
-- **PNG covers appear after a pause or an index run.** The PNG decoder needs
-  the decode core, so a PNG cover is decoded once while playback is paused or
-  stopped (or while the library is indexed) and cached; after that it shows
-  straight away. Progressive JPEGs show at reduced detail.
+- **A new PNG cover takes a moment.** It is decoded once in the background,
+  also while a track plays, and cached; after that it shows straight away.
+  Interlaced PNGs and very wide ones (over 4096 pixels with transparency,
+  5461 without) still need the decode core and appear after a pause or an
+  index run. Progressive JPEGs show at reduced detail.
 - **Bluetooth is SBC only** (no aptX, AAC or LDAC), sending only: the player
   cannot receive audio from a phone.
 - **USB storage runs at full speed (12 Mbit/s)**, so copying lots of music is

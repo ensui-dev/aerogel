@@ -627,6 +627,8 @@ def sd_sources():
                 out.append((os.path.join(build, name), name))
         for p in sorted(glob.glob(os.path.join(build, "codecs", "*.bin"))):
             out.append((p, os.path.join("codecs", os.path.basename(p))))
+        if os.path.isfile(os.path.join(build, "png_a.ovl")):    # PNG covers
+            out.append((os.path.join(build, "png_a.ovl"), "png_a.ovl"))
         lic = os.path.join(REPO, "ap30", "sd", "CODECS-LICENSES.txt")
         if os.path.isfile(lic):
             out.append((lic, os.path.join("codecs", "LICENSES.txt")))

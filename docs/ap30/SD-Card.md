@@ -38,6 +38,7 @@ SD card
 │   ├── codecs/           ALAC, AAC, Vorbis, Opus, MP3 decoders, Game Boy, PNG covers (from the release zip)
 │   │   ├── alac.bin  aac.bin  vorbis.bin  opus.bin  mp3.bin  gb.bin  png.bin
 │   │   └── LICENSES.txt
+│   ├── png_a.ovl         PNG cover decoder, loaded when needed (from the release zip)
 │   ├── rechord.cfg       settings            (written by the player)
 │   ├── state             resume position     (written by the player)
 │   ├── INDEX.A, INDEX.B  library index       (written by the player)
@@ -106,11 +107,14 @@ For each track Aerogel uses the first of these that it finds:
 3. `cover.png`, then `folder.png`, in the same folder.
 
 JPEG covers are decoded every time a track starts. PNG covers are decoded
-once, on the decode core, and kept in `.rechord/ARTCACHE` (about 3 MB, made
-by the player the first time). The decode core is free only while nothing
-plays, so a new PNG cover appears when you pause or stop, or when the library
-is indexed (**Rebuild index** while stopped prepares every PNG cover at
-once). Large PNGs take a few seconds, once.
+once and kept in `.rechord/ARTCACHE` (about 3 MB, made by the player the
+first time, while nothing plays). A new PNG cover is decoded in the
+background, also while the track plays: it appears after a moment (a few
+seconds for a large PNG), and straight away from then on. Interlaced PNGs and
+very wide ones (more than 4096 pixels with transparency, 5461 without) are
+decoded on the decode core instead, which is free only while nothing plays:
+those appear when you pause or stop, or when the library is indexed
+(**Rebuild index** while stopped prepares every PNG cover at once).
 
 Baseline JPEG gives the best quality. Progressive JPEG works but is shown at
 reduced detail. PNG covers up to 8192 pixels wide work, in any colour type.
@@ -125,6 +129,7 @@ About 500×500 pixels is plenty, since the screen is 296×240.
 | `sort.ovl` (or one from another release) | Files lists folders in card order, and a folder that is not in the library index yet plays only the chosen track. Run the installer's **Set up the SD card** |
 | `SORT.IDX` | Created again; each folder is sorted once more the next time it is opened |
 | `codecs/*.bin` | ALAC, AAC, Vorbis and Opus tracks show an error; MP3 falls back to the slower built-in decoder and may stutter. Other formats play normally. A damaged file is detected (CRC check) and not run |
+| `png_a.ovl` (or one from another release) | A new PNG cover appears only when you pause or stop (it is decoded on the decode core, as in v1.6). Run the installer's **Set up the SD card** |
 | `rechord.cfg` | Defaults are used, and the file is created again on the next save |
 | `INDEX.A/B` | The library is empty until it is updated (after USB storage, or **Settings → System → Update index**). A damaged index is detected (CRC check) and ignored |
 | `state` | Nothing to resume. The player starts at Home |

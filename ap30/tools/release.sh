@@ -11,6 +11,7 @@
 #     sd/.rechord/FONT12.BIN  FONT12-OFL.txt      SD card files
 #     sd/.rechord/aerogel.apx                     features loaded from the card
 #     sd/.rechord/sort.ovl                        Files sort, loaded on demand
+#     sd/.rechord/png_a.ovl                       PNG covers on core A, loaded on demand
 #                                                 (Library, playlists, quick
 #                                                 settings, games); must match
 #                                                 aerogel_ap30.bin
@@ -48,6 +49,7 @@ cp "$ROOT/build/ap30/sort.ovl" "$D/sd/.rechord/sort.ovl"
 for c in alac aac vorbis opus mp3 gb png; do
     cp "$ROOT/build/ap30/codecs/$c.bin" "$D/sd/.rechord/codecs/"
 done
+cp "$ROOT/build/ap30/png_a.ovl" "$D/sd/.rechord/png_a.ovl"
 cp "$ROOT/ap30/sd/CODECS-LICENSES.txt" "$D/sd/.rechord/codecs/LICENSES.txt"
 cp "$ROOT/ap30/installer/README.txt" "$D/README.txt"
 cp "$ROOT/LICENSE" "$D/LICENSE.txt"

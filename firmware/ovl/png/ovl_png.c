@@ -21,6 +21,19 @@
  *
  * The inflater is written for this overlay: canonical Huffman decoding with a
  * 9-bit lookup table and a bit-serial fallback for longer codes.
+ *
+ * The same file is the core A decoder (PNG_CORE_A: services/art_png_a.c,
+ * png_a.ovl): it decodes while a track plays, a slice at a time from the AP
+ * loop (png_begin, then png_step until it stops saying PNG_MORE), so the
+ * inflater keeps its place between calls. Core A has less RAM: a scanline
+ * is at most ROW_MAX = 16 KiB there, the output goes out in bands of
+ * OUT_ROWS rows (png_band), and interlaced files are left to core B
+ * (ART_ERR_SIZE, as for a scanline over the limit).
+ *
+ * One scanline buffer is enough: the filtered bytes of the current row are
+ * still in the inflate window when the row completes (a row is at most
+ * ROW_MAX + 1 < 32 KiB bytes), so row_done() unfilters them from there into
+ * s_row, over the previous row, in place.
  */
 #include <stdint.h>
 #include <string.h>
@@ -30,7 +43,13 @@
 #define SIDE       OVL_ART_SIDE
 #define PNG_MAX_W  8192u
 #define PNG_MAX_H  16384u
+#ifdef PNG_CORE_A
+#define ROW_MAX    16384u               /* bytes of one scanline (no filter) */
+#define OUT_ROWS   16u                  /* output band: 16 x 224 B = 7 sectors */
+#else
 #define ROW_MAX    24576u               /* bytes of one scanline (no filter) */
+#define OUT_ROWS   SIDE                 /* the whole thumbnail               */
+#endif
 #define IN_BYTES   4096u
 #define WIN_BYTES  32768u
 #define WIN_MASK   (WIN_BYTES - 1u)
@@ -44,6 +63,7 @@ static uint32_t s_ipos, s_ilen;         /* cursor / fill of s_in              */
 static long     s_fpos;                 /* file offset of s_in[s_ilen]        */
 static uint32_t s_chunk_left;           /* IDAT bytes left in this chunk      */
 static int      s_idat_end;             /* no further IDAT chunk              */
+static uint32_t s_idat_empty;           /* empty IDAT chunks in a row         */
 static uint32_t s_pad;                  /* zero bytes fed past the data       */
 
 static uint32_t s_bb;                   /* bit buffer (LSB first)             */
@@ -51,6 +71,11 @@ static unsigned s_bc;                   /* bits in s_bb                       */
 
 static uint8_t  s_win[WIN_BYTES];       /* inflate history                    */
 static uint32_t s_wp;                   /* bytes produced so far              */
+static unsigned s_zst;                  /* where the inflater is (Z_*)        */
+static unsigned s_last;                 /* the current block is the last one  */
+static uint32_t s_left;                 /* stored bytes / match bytes to go   */
+static uint32_t s_dist;                 /* distance of the match in progress  */
+static int      s_rc;                   /* png_step's result once it is final */
 
 typedef struct
 {
@@ -65,21 +90,29 @@ static uint32_t s_w, s_h;
 static unsigned s_depth, s_ctype, s_chan, s_interlace;
 static uint8_t  s_pal[256][4];          /* r, g, b, a                         */
 
-/* scanlines: [0] = filter byte, then the row */
-static uint8_t  s_rowa[ROW_MAX + 1], s_rowb[ROW_MAX + 1];
-static uint8_t *s_cur, *s_prev;
-static uint32_t s_rp, s_rowlen;         /* bytes in s_cur / filter + rowbytes */
+/* scanline: the previous row, unfiltered; row_done() turns it into the
+ * current one (its filtered bytes are the last s_rowlen of s_win) */
+static uint8_t  s_row[ROW_MAX];
+static uint32_t s_rp, s_rowlen;         /* bytes of this row / filter + rowbytes */
 static unsigned s_bpp;                  /* filter distance in bytes           */
 static unsigned s_pass;                 /* Adam7 pass 0..6 (0 = whole image)  */
 static uint32_t s_pw, s_ph, s_prow;     /* current pass width/height/row      */
 static int      s_done, s_bad;
 
 /* output */
-static uint16_t s_out[SIDE * SIDE];
+static uint16_t s_out[OUT_ROWS * SIDE];
 static uint32_t s_acc[SIDE][4];         /* r, g, b, n for the current out row */
 static uint32_t s_orow;                 /* next output row to flush           */
-static uint8_t  s_ca[PNG_MAX_W];        /* source column -> output column     */
+static uint16_t s_cb[SIDE];             /* first source column of out col c+1 */
+#ifndef PNG_CORE_A
 static uint16_t s_sx[SIDE], s_sy[SIDE]; /* interlaced: sample positions       */
+#endif
+
+#ifdef PNG_CORE_A
+/* Supplied by the includer: store output rows [row0, row0 + rows), rows x
+ * SIDE pixels at px. 0 = stored. */
+int png_band(uint32_t row0, const uint16_t *px, uint32_t rows);
+#endif
 
 static const uint8_t k_xs[7] = { 0, 4, 0, 2, 0, 1, 0 };
 static const uint8_t k_ys[7] = { 0, 0, 4, 0, 2, 0, 1 };
@@ -147,13 +180,16 @@ static int z_byte(void)
     uint8_t h[8];
 
     while (s_chunk_left == 0u) {
-        if (s_idat_end || in_skip(4) != 0 || in_read(h, 8) != 0 ||
-            memcmp(h + 4, "IDAT", 4) != 0) {
+        /* A run of empty IDATs costs time but yields nothing: an encoder
+         * writes a few at most, so a long run ends the data (bad image). */
+        if (s_idat_end || ++s_idat_empty > 64u || in_skip(4) != 0 ||
+            in_read(h, 8) != 0 || memcmp(h + 4, "IDAT", 4) != 0) {
             s_idat_end = 1;
             return -1;
         }
         s_chunk_left = be32(h);
     }
+    s_idat_empty = 0;
     s_chunk_left--;
     return in_byte();
 }
@@ -326,20 +362,30 @@ static void flush_to(uint32_t to)
 
     if (to > SIDE)
         to = SIDE;
-    for (; s_orow < to; s_orow++)
+    for (; s_orow < to; s_orow++) {
+        uint16_t *o = &s_out[(s_orow % OUT_ROWS) * SIDE];
+
         for (c = 0; c < SIDE; c++) {
             uint32_t n = s_acc[c][3];
 
-            s_out[s_orow * SIDE + c] = n == 0u ? 0u :
+            o[c] = n == 0u ? 0u :
                 rgb565(s_acc[c][0] / n, s_acc[c][1] / n, s_acc[c][2] / n);
         }
+#ifdef PNG_CORE_A
+        if (s_orow % OUT_ROWS == OUT_ROWS - 1u &&
+            png_band(s_orow + 1u - OUT_ROWS, s_out, OUT_ROWS) != 0) {
+            s_bad = 1;                          /* the band was not stored */
+            s_done = 1;
+        }
+#endif
+    }
     memset(s_acc, 0, sizeof s_acc);
 }
 
 /* Box filter (non-interlaced): source row y covers output rows [ra, rb). */
 static void emit_box(const uint8_t *x, uint32_t y)
 {
-    uint32_t ra = y * SIDE / s_h, i;
+    uint32_t ra = y * SIDE / s_h, i, col = 0;
     unsigned r, g, b;
 
     if (ra > s_orow)
@@ -349,7 +395,9 @@ static void emit_box(const uint8_t *x, uint32_t y)
 
         pixel(x, i, &r, &g, &b);
         if (s_w >= SIDE) {
-            ca = s_ca[i];
+            if (i == s_cb[col])                 /* = i * SIDE / s_w */
+                col++;
+            ca = col;
             cb = ca + 1u;
         } else {
             ca = i * SIDE / s_w;
@@ -364,6 +412,7 @@ static void emit_box(const uint8_t *x, uint32_t y)
     }
 }
 
+#ifndef PNG_CORE_A
 /* Interlaced: take the pixels that sit on the output sample grid. */
 static void emit_points(const uint8_t *x, uint32_t y)
 {
@@ -382,6 +431,7 @@ static void emit_points(const uint8_t *x, uint32_t y)
         }
     }
 }
+#endif
 
 /* ---- scanlines --------------------------------------------------------------- */
 
@@ -405,7 +455,7 @@ static void pass_begin(void)
             s_rowlen = 1u + row_bytes(s_pw);
             s_prow = 0;
             s_rp = 0;
-            memset(s_prev, 0, s_rowlen);
+            memset(s_row, 0, s_rowlen - 1u);
             return;
         }
         if (!s_interlace)
@@ -414,35 +464,47 @@ static void pass_begin(void)
     s_done = 1;
 }
 
+/* The row's filtered bytes are s_win[at .. at + n) (masked), its filter byte
+ * the one before. x holds the previous row (zeros on a pass's first row) and
+ * is overwritten with this one: x[i - bpp] is already the new byte (a), x[i]
+ * still the old one (b); Paeth's c, the old x[i - bpp], is kept in up[]. */
+#define RAW(i) s_win[(at + (i)) & WIN_MASK]
+__attribute__((noinline))               /* keeps out(), run per byte, small */
 static void row_done(void)
 {
-    uint8_t *x = s_cur + 1, *p = s_prev + 1, *t;
-    uint32_t n = s_rowlen - 1u, i, bpp = s_bpp;
+    uint8_t *x = s_row, up[8];
+    uint32_t n = s_rowlen - 1u, i, bpp = s_bpp, at = s_wp - n, k = 0;
 
-    switch (s_cur[0]) {
+    switch (s_win[(at - 1u) & WIN_MASK]) {
     case 0:
+        for (i = 0; i < n; i++)
+            x[i] = RAW(i);
         break;
     case 1:
-        for (i = bpp; i < n; i++)
-            x[i] = (uint8_t)(x[i] + x[i - bpp]);
+        for (i = 0; i < n; i++)
+            x[i] = (uint8_t)(RAW(i) + (i >= bpp ? x[i - bpp] : 0u));
         break;
     case 2:
         for (i = 0; i < n; i++)
-            x[i] = (uint8_t)(x[i] + p[i]);
+            x[i] = (uint8_t)(RAW(i) + x[i]);
         break;
     case 3:
         for (i = 0; i < n; i++)
-            x[i] = (uint8_t)(x[i] + (((i >= bpp ? x[i - bpp] : 0u) + p[i]) >> 1));
+            x[i] = (uint8_t)(RAW(i) + (((i >= bpp ? x[i - bpp] : 0u) + x[i]) >> 1));
         break;
     case 4:
+        memset(up, 0, sizeof up);
         for (i = 0; i < n; i++) {
-            int a = i >= bpp ? x[i - bpp] : 0, b = p[i], c = i >= bpp ? p[i - bpp] : 0;
+            int a = i >= bpp ? x[i - bpp] : 0, b = x[i], c = up[k];
             int pp = a + b - c;
             int pa = pp > a ? pp - a : a - pp;
             int pb = pp > b ? pp - b : b - pp;
             int pc = pp > c ? pp - c : c - pp;
 
-            x[i] = (uint8_t)(x[i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c));
+            up[k] = (uint8_t)b;
+            if (++k == bpp)
+                k = 0;
+            x[i] = (uint8_t)(RAW(i) + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c));
         }
         break;
     default:
@@ -450,13 +512,12 @@ static void row_done(void)
         s_done = 1;
         return;
     }
+#ifndef PNG_CORE_A
     if (s_interlace)
         emit_points(x, k_ys[s_pass] + s_prow * k_dy[s_pass]);
     else
+#endif
         emit_box(x, s_prow);
-    t = s_cur;
-    s_cur = s_prev;
-    s_prev = t;
     if (++s_prow == s_ph) {
         s_pass++;
         if (s_interlace)
@@ -471,8 +532,7 @@ static void out(uint8_t c)
     s_win[s_wp++ & WIN_MASK] = c;
     if (s_done)
         return;
-    s_cur[s_rp++] = c;
-    if (s_rp == s_rowlen) {
+    if (++s_rp == s_rowlen) {
         s_rp = 0;
         row_done();
     }
@@ -494,15 +554,37 @@ static const uint8_t k_dext[30] = {
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
     7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
 
-static int codes(void)
+/* png_step: more to do (the budget ran out), not an ART_ERR_* value. */
+#define PNG_MORE (-1)
+
+/* A Huffman block, until its end code, the image is complete, or *budget
+ * output bytes are spent (PNG_MORE; a match in progress is kept in
+ * s_left / s_dist). 0 = done, -2 = bad data. */
+static int codes(uint32_t *budget)
 {
     for (;;) {
-        int sym = decode(&s_lit);
+        int sym;
 
+        if (s_left != 0u) {                     /* copy what the budget allows */
+            uint32_t n = s_left < *budget ? s_left : *budget, d = s_dist;
+
+            s_left -= n;
+            *budget -= n;
+            while (n--)
+                out(s_win[(s_wp - d) & WIN_MASK]);
+            if (s_left != 0u && !s_done)
+                return PNG_MORE;
+        }
+        if (s_done)
+            return 0;
+        if (*budget == 0u)
+            return PNG_MORE;
+        sym = decode(&s_lit);
         if (sym < 0 || s_pad > 8u)
-            return -1;
+            return -2;
         if (sym < 256) {
             out((uint8_t)sym);
+            (*budget)--;
         } else if (sym == 256) {
             return 0;
         } else {
@@ -511,19 +593,17 @@ static int codes(void)
 
             sym -= 257;
             if (sym >= 29)
-                return -1;
+                return -2;
             len = k_lbase[sym] + bits(k_lext[sym]);
             d = decode(&s_dst);
             if (d < 0 || d >= 30)
-                return -1;
+                return -2;
             dist = k_dbase[d] + bits(k_dext[d]);
             if (dist > s_wp)
-                return -1;
-            while (len--)
-                out(s_win[(s_wp - dist) & WIN_MASK]);
+                return -2;
+            s_left = len;
+            s_dist = dist;
         }
-        if (s_done)
-            return 0;
     }
 }
 
@@ -588,42 +668,83 @@ static int dynamic_tables(void)
     return build(&s_dst, l + nlen, ndist);
 }
 
-static int inflate_all(void)
+/* Inflater states: zlib header, block header, stored data, Huffman data,
+ * end (last block done or image complete). */
+enum { Z_HDR, Z_BLOCK, Z_STORED, Z_CODES, Z_END };
+
+/* A block header (and its table build) is charged as this many output
+ * bytes, so a stream of empty blocks cannot hold one step for long. */
+#define BLOCK_COST 128u
+
+/* Inflate on for at most `budget` output bytes: 0 = the stream (or the
+ * image) is complete, PNG_MORE, -2 = bad data. Every call gets at least one
+ * block header, so a small budget still makes progress. */
+static int inflate_step(uint32_t budget)
 {
-    uint32_t cmf = bits(8), flg = bits(8);
-    unsigned last;
+    int hdr = 0;
 
-    if ((cmf & 15u) != 8u || (cmf >> 4) > 7u || ((cmf << 8) | flg) % 31u != 0u ||
-        (flg & 0x20u))
-        return -1;
-    do {
-        unsigned type;
+    for (;;) {
+        int r = 0;
 
-        last = bits(1);
-        type = bits(2);
-        if (type == 0u) {                       /* stored */
-            uint32_t len, nlen;
+        switch (s_zst) {
+        case Z_HDR: {
+            uint32_t cmf = bits(8), flg = bits(8);
 
-            bits(s_bc & 7u);                    /* to a byte boundary */
-            len = bits(16);
-            nlen = bits(16);
-            if ((len ^ 0xFFFFu) != nlen)
-                return -1;
-            while (len-- && !s_done)
-                out((uint8_t)bits(8));
-        } else if (type == 1u) {
-            if (fixed_tables() != 0 || codes() != 0)
-                return -1;
-        } else if (type == 2u) {
-            if (dynamic_tables() != 0 || codes() != 0)
-                return -1;
-        } else {
-            return -1;
+            if ((cmf & 15u) != 8u || (cmf >> 4) > 7u ||
+                ((cmf << 8) | flg) % 31u != 0u || (flg & 0x20u))
+                return -2;
+            s_zst = Z_BLOCK;
+            continue;
         }
+        case Z_BLOCK: {
+            unsigned type;
+
+            if (hdr && budget < BLOCK_COST)
+                return PNG_MORE;
+            hdr = 1;
+            budget = budget > BLOCK_COST ? budget - BLOCK_COST : 0u;
+            s_last = bits(1);
+            type = bits(2);
+            if (type == 0u) {                   /* stored */
+                uint32_t len, nlen;
+
+                bits(s_bc & 7u);                /* to a byte boundary */
+                len = bits(16);
+                nlen = bits(16);
+                if ((len ^ 0xFFFFu) != nlen)
+                    return -2;
+                s_left = len;
+                s_zst = Z_STORED;
+            } else if (type == 1u || type == 2u) {
+                if ((type == 1u ? fixed_tables() : dynamic_tables()) != 0)
+                    return -2;
+                s_left = 0;
+                s_zst = Z_CODES;
+            } else {
+                return -2;
+            }
+            continue;
+        }
+        case Z_STORED:
+            for (; s_left != 0u && !s_done; s_left--, budget--) {
+                if (budget == 0u)
+                    return PNG_MORE;
+                out((uint8_t)bits(8));
+            }
+            break;
+        case Z_CODES:
+            r = codes(&budget);
+            if (r != 0)
+                return r;
+            break;
+        default:
+            return 0;
+        }
+        /* a block is complete */
         if (s_pad > 8u)
-            return -1;
-    } while (!last && !s_done);
-    return 0;
+            return -2;
+        s_zst = s_last || s_done ? Z_END : Z_BLOCK;
+    }
 }
 
 /* ---- PNG ----------------------------------------------------------------------- */
@@ -642,18 +763,22 @@ static int header_ok(void)
     }
 }
 
-/* Decode the PNG at file offset `off` of the served file into s_out.
- * 0 = ok, else ART_ERR_*. */
-int png_decode(codec_io_t *io, long off)
+/* Start on the PNG at file offset `off` of `io`: read the chunks up to the
+ * first IDAT. 0 = ok (png_step goes on), else ART_ERR_*. */
+int png_begin(codec_io_t *io, long off)
 {
     uint8_t h[13];
-    uint32_t i;
+    uint32_t i, chunks = 0;
     int have_hdr = 0;
 
     s_io = io;
+    s_zst = Z_HDR;
+    s_left = 0;
+    s_rc = PNG_MORE;
     s_ipos = s_ilen = 0;
     s_chunk_left = 0;
     s_idat_end = 0;
+    s_idat_empty = 0;
     s_pad = 0;
     s_bb = 0;
     s_bc = 0;
@@ -661,8 +786,6 @@ int png_decode(codec_io_t *io, long off)
     s_orow = 0;
     s_pass = 0;
     s_done = s_bad = 0;
-    s_cur = s_rowa;
-    s_prev = s_rowb;
     memset(s_acc, 0, sizeof s_acc);
     memset(s_out, 0, sizeof s_out);
     for (i = 0; i < 256u; i++) {
@@ -682,6 +805,8 @@ int png_decode(codec_io_t *io, long off)
 
         if (in_read(h, 8) != 0)
             return (int)ART_ERR_READ;
+        if (++chunks > 1024u)                   /* no real PNG has that many */
+            return (int)ART_ERR_FORMAT;
         len = be32(h);
         if (len > 0x7FFFFFFFu)
             return (int)ART_ERR_FORMAT;
@@ -698,6 +823,10 @@ int png_decode(codec_io_t *io, long off)
                 return (int)ART_ERR_FORMAT;
             if (s_w > PNG_MAX_W || s_h > PNG_MAX_H || row_bytes(s_w) > ROW_MAX)
                 return (int)ART_ERR_SIZE;
+#ifdef PNG_CORE_A
+            if (s_interlace)                    /* needs the whole picture */
+                return (int)ART_ERR_SIZE;
+#endif
             have_hdr = 1;
             len = 0;
         } else if (memcmp(h + 4, "PLTE", 4) == 0 && len <= 768u && len % 3u == 0u) {
@@ -723,20 +852,50 @@ int png_decode(codec_io_t *io, long off)
     }
 
     s_bpp = (s_chan * s_depth + 7u) / 8u;
-    for (i = 0; i < s_w && i < PNG_MAX_W; i++)
-        s_ca[i] = (uint8_t)(i * SIDE / s_w);
     for (i = 0; i < SIDE; i++) {
+        /* source column i goes to output column i * SIDE / s_w (s_w >= SIDE) */
+        s_cb[i] = (uint16_t)(((i + 1u) * s_w + SIDE - 1u) / SIDE);
+#ifndef PNG_CORE_A
         s_sx[i] = (uint16_t)((2u * i + 1u) * s_w / (2u * SIDE));
         s_sy[i] = (uint16_t)((2u * i + 1u) * s_h / (2u * SIDE));
+#endif
     }
     pass_begin();
-    if (inflate_all() != 0 || s_bad)
-        return (int)ART_ERR_DATA;
-    if (!s_done)                                /* stream ended early */
-        return (int)ART_ERR_DATA;
-    if (!s_interlace)
-        flush_to(SIDE);
     return 0;
+}
+
+/* Decode on for at most `budget` bytes of inflated data. PNG_MORE = call
+ * again; 0 = the thumbnail is complete; else ART_ERR_* (final, repeated by
+ * every later call). */
+int png_step(uint32_t budget)
+{
+    int r;
+
+    if (s_rc != PNG_MORE)
+        return s_rc;
+    r = inflate_step(budget);
+    if (r == PNG_MORE)
+        return PNG_MORE;
+    if (r == 0 && !s_bad && s_done) {           /* else: stream ended early */
+        if (!s_interlace)
+            flush_to(SIDE);
+        r = s_bad ? -2 : 0;
+    } else {
+        r = -2;
+    }
+    s_rc = r == 0 ? 0 : (int)ART_ERR_DATA;
+    return s_rc;
+}
+
+/* Decode the PNG at file offset `off` of `io` into s_out in one go.
+ * 0 = ok, else ART_ERR_*. */
+int png_decode(codec_io_t *io, long off)
+{
+    int rc = png_begin(io, off);
+
+    while (rc == 0 && (rc = png_step(0xFFFFFFFFu)) == PNG_MORE)
+        ;
+    return rc;
 }
 
 const uint16_t *png_pixels(void)
@@ -754,7 +913,7 @@ uint32_t png_height(void)
     return s_h;
 }
 
-#ifndef OVL_HOST
+#if !defined(OVL_HOST) && !defined(PNG_CORE_A)
 extern uint8_t _ovl_bss_start[], _ovl_bss_end[];
 
 const codec_t *ovl_entry(const ovl_svc_t *svc);

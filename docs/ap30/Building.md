@@ -192,6 +192,6 @@ python3 ap30/tools/font12_build.py fusion-pixel-12px-monospaced-zh_hans.bdf FONT
 | `firmware/player/codecs/m4a.c`, `ogg.c` | AP-side probes (tags, length) for M4A, Ogg, Opus |
 | `firmware/player/mp4_lite.c` | MP4/M4A demuxer (AP probe and overlays) |
 | `firmware/ovl/` | Core B codec overlays (ALAC, AAC, Vorbis, Opus) |
-| `firmware/services/art_embed.c`, `jpeg_small.c`, `art_png.c`, `firmware/ovl/png/` | album art (JPEG on the AP; PNG on Core B, cached) |
+| `firmware/services/art_embed.c`, `jpeg_small.c`, `art_png.c`, `art_png_a.c`, `firmware/ovl/png/` | album art (JPEG on the AP; PNG on the AP from `png_a.ovl`, or on Core B; cached) |
 
 Hardware findings: [Hardware.md](Hardware.md).
