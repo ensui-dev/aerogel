@@ -511,8 +511,15 @@ static int scan_run(media_scan_progress_t progress, int want_incremental)
     }
 #ifdef BOARD_AP30
     /* AP30: "Internal" is an alias of the SD volume; walking both indexed
-     * every song twice. */
-    r = walk_volume("SD", stack);
+     * every song twice. "Hidden files" only applies to the file lists: the
+     * walk sees hidden-attribute folders too, but not the two Windows system
+     * folders (2, see fs.h; it skips dot names itself). */
+    {
+        int hide = fs_set_hide_dot(2);
+
+        r = walk_volume("SD", stack);
+        (void)fs_set_hide_dot(hide);
+    }
 #else
     r = walk_volume("Internal", stack);
     if (r == FS_OK)

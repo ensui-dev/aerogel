@@ -552,10 +552,21 @@ static int resolve(const char *path, const vol_t **pv)
 
 static uint8_t s_hide_dot;
 
-void fs_set_hide_dot(int on)
+int fs_set_hide_dot(int on)
 {
-    s_hide_dot = on ? 1u : 0u;
+    int was = s_hide_dot;
+
+    s_hide_dot = (uint8_t)on;   /* 0, 1, or 2 for the media scan (fs.h) */
     s_lc_v = 0;                 /* resume cursor counted the other way */
+    return was;
+}
+
+/* Mode 2 (media scan): the two Windows system folders, any case
+ * (name_eq(): ASCII case-insensitive, whole name). */
+static int win_sys_dir(const char *n)
+{
+    return name_eq("$RECYCLE.BIN", n, 12) ||
+           name_eq("System Volume Information", n, 25);
 }
 
 static int list_dir_body(const char *path, uint32_t index, fs_dirent_t *out,
@@ -596,7 +607,8 @@ static int list_dir_body(const char *path, uint32_t index, fs_dirent_t *out,
             total = index;
         }
         while (dir_read(&d, &s_ent) == 1) {
-            if (s_hide_dot && (s_ent.name[0] == '.' || s_ent.hid)) {
+            if (s_hide_dot && (s_ent.name[0] == '.' || (s_hide_dot == 1u ?
+                                s_ent.hid : win_sys_dir(s_ent.name)))) {
                 pump_dir();
                 continue;
             }

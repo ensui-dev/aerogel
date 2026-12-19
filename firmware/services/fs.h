@@ -67,9 +67,13 @@ int fs_list_dir_each(const char *path, fs_dirent_cb cb);
  * (.Trashes, .Spotlight-V100, ._ AppleDouble files, .rechord) or that carry
  * the FAT/exFAT hidden attribute (System Volume Information, $RECYCLE.BIN);
  * indices and totals count only the visible entries. Opening such paths
- * still works.
+ * still works. Returns the previous setting.
+ * The setting is for the file lists. The media scanner sets 2 for its walk:
+ * dot names and the two Windows system folders ("System Volume Information",
+ * "$RECYCLE.BIN", any case) are skipped, but not the hidden attribute, so
+ * hidden-attribute folders stay in the library.
  * Target only (fs_target.c); the default is 0 until the settings apply it. */
-void fs_set_hide_dot(int on);
+int fs_set_hide_dot(int on);
 
 /* Canonical directory listing for the browser: pagination without loading
  * the whole directory. Fills up to `max` entries from `index`, reports how
