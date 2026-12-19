@@ -300,6 +300,8 @@ static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t le
     return s_ok ? 0 : rc;
 }
 
+uint32_t art_embed_sig;
+
 /* The track's own cover (FLAC PICTURE / ID3 PIC/APIC, JPEG or PNG): the file,
  * open, with *off and *len set and s_kind; NULL = none. */
 static fs_file_t *locate(const char *path, uint32_t *off, uint32_t *len)
@@ -308,6 +310,7 @@ static fs_file_t *locate(const char *path, uint32_t *off, uint32_t *len)
     int flac = has_ext(path, ".flac"), dff = has_ext(path, ".dff"), rc;
     long base;
 
+    art_embed_sig = 0;
     if (!flac && !dff && !has_ext(path, ".dsf") && !has_ext(path, ".mp3"))
         return 0;
     f = fs_open_read(path);
@@ -323,6 +326,11 @@ static fs_file_t *locate(const char *path, uint32_t *off, uint32_t *len)
     if (rc != 0) {
         fs_close(f);
         return 0;
+    }
+    if (s_kind == ART_PIC_PNG) {         /* see art_embed.h */
+        base = (long)(*off + *len / 2u);
+        if (fs_seek(f, base) == base)
+            (void)read_exact(f, &art_embed_sig, 4);
     }
     return f;
 }

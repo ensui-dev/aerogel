@@ -4,11 +4,12 @@
  *
  * /.rechord/ARTCACHE is one preallocated file of SLOTS slots; a slot is the
  * 112x112 RGB565 thumbnail followed by a header { MAGIC, key }. The key
- * hashes the folder and the PNG's byte length, so every track of an album
- * that carries the same cover shares one slot. A key lives in slot key %
- * SLOTS or the next one (two-way probe); a full pair overwrites. Writes are
- * header cleared, pixels, header set: an interrupted write leaves an empty
- * slot, never a wrong cover.
+ * hashes the folder, the PNG's byte length and 4 bytes from its middle
+ * (art_embed_sig), so every track of an album that carries the same cover
+ * shares one slot, and two covers of one length do not. A key lives in slot
+ * key % SLOTS or the next one (two-way probe); a full pair overwrites. Writes
+ * are header cleared, pixels, header set: an interrupted write leaves an
+ * empty slot, never a wrong cover.
  */
 #include <string.h>
 
@@ -43,7 +44,11 @@ static uint32_t dir_hash(const char *path)
 
 static uint32_t key_of(const char *path, uint32_t len)
 {
-    uint32_t h = (dir_hash(path) ^ len) * 16777619u;
+    /* cover.png / folder.png come with len 0x7FFFFFFF (the whole file, see
+     * art_embed.c's load_folder()) and keep their key without a signature,
+     * also when one stands in for a track's embedded PNG that failed. */
+    uint32_t sig = len != 0x7FFFFFFFu ? art_embed_sig : 0u;
+    uint32_t h = (dir_hash(path) ^ len ^ sig) * 16777619u;
 
     return h != 0u ? h : 1u;
 }

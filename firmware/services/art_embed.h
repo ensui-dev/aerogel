@@ -21,6 +21,10 @@ const uint16_t *art_embed_pixels(void);
 
 /* Where the track's embedded cover is: ART_PIC_* with *off / *len, or -1. */
 int art_embed_locate(const char *path, uint32_t *off, uint32_t *len);
+/* 4 bytes from the middle of the PNG the last lookup found (0 = none): part
+ * of an embedded PNG's cache key, so two covers of the same byte length in
+ * one folder do not share a cache slot (cover.png / folder.png: no part). */
+extern uint32_t art_embed_sig;
 /* The thumbnail buffer as scratch (the index decodes PNG covers into it);
  * drops the shown cover. */
 uint16_t *art_embed_buf(void);
