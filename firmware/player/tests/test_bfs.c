@@ -1,7 +1,7 @@
 /*
  * test_bfs.c — the A->B file ring (bfs.c) against Core B's reader protocol.
  *
- * The shared block is mapped at its real address (IPC_SHARED_BASE) so bfs.c
+ * The shared block and the file rings are mapped at their real addresses so bfs.c
  * runs unmodified. The "B side" below mirrors firmware/bb/bcio.c: read what
  * is available from RD, publish RD; a seek posts SEEK_TO/SEEK_SEQ, waits for
  * SEEK_ACK and then reads from BASE + RD. B consumes odd amounts and seeks to
@@ -103,9 +103,12 @@ int main(void)
     int ok, refill = 1, aligned = 1;
 
     printf("=== bfs file ring ===\n");
-    if (mmap((void *)(uintptr_t)IPC_SHARED_BASE, 0x10000u,
+    /* The file rings (IPC_FILE_BASE, IPC_FILE2_BASE) sit just below the
+     * shared block: map from the first ring up to the end of the block. */
+    if (mmap((void *)(uintptr_t)IPC_FILE_BASE,
+             IPC_SHARED_BASE + 0x10000u - IPC_FILE_BASE,
              PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS |
-             MAP_FIXED_NOREPLACE, -1, 0) != (void *)(uintptr_t)IPC_SHARED_BASE) {
+             MAP_FIXED_NOREPLACE, -1, 0) != (void *)(uintptr_t)IPC_FILE_BASE) {
         printf("  SKIP: cannot map the shared block on this host\n");
         return 0;
     }

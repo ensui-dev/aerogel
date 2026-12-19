@@ -35,8 +35,8 @@ int main(void)
     rb_init(&rb, s_ring, sizeof s_ring);
     usb_dac_sink_init(&sink, &rb);
     usb_dac_sink_start(&sink, 48000, 2);
-    CHECK_EQI(sink.target, 960, "target is 20 ms");
-    CHECK_EQI(sink.guard, 192, "guard is 4 ms");
+    CHECK_EQI(sink.target, 480, "target is 10 ms");
+    CHECK_EQI(sink.guard, 96, "guard is 2 ms");
     memset(packet, 0, sizeof packet);
     for (int i = 0; i < 48; i++) {
         packet[i * 4 + 0] = 0x34; packet[i * 4 + 1] = 0x12;   /* left  0x1234 */
@@ -50,11 +50,11 @@ int main(void)
     CHECK_EQI(s_read[1], 0xABCD0000u, "right sample left-justified");
     CHECK_EQI(s_read[2 * 48], 0x12340000u, "repeated frame is the last one");
 
-    TEST("usb_dac_sink: prefill gives 20 ms of silence");
+    TEST("usb_dac_sink: prefill gives 10 ms of silence");
     rb_reset(&rb);
     usb_dac_sink_start(&sink, 48000, 2);
     usb_dac_sink_prefill(&sink);
-    CHECK_EQI(usb_dac_sink_fill(&sink), 960, "target frames of silence");
+    CHECK_EQI(usb_dac_sink_fill(&sink), 480, "target frames of silence");
     CHECK_EQI(rb_read(&rb, s_read, 8), 8, "silent frame readable");
     CHECK_EQI(s_read[0], 0, "left silence");
     CHECK_EQI(s_read[1], 0, "right silence");
@@ -64,9 +64,9 @@ int main(void)
     usb_dac_sink_start(&sink, 48000, 2);
     usb_dac_sink_prefill(&sink);
     memset(packet, 0, sizeof packet);
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 3; i++)
         usb_dac_sink_write(&sink, packet, 48 * 4);
-    CHECK_EQI(usb_dac_sink_fill(&sink), 1200, "buffer above target+guard");
+    CHECK_EQI(usb_dac_sink_fill(&sink), 624, "buffer above target+guard");
     CHECK_EQI(usb_dac_sink_write(&sink, packet, 48 * 4), 47,
               "one frame dropped");
     CHECK_EQI(sink.dropped, 1, "drop counted");
@@ -109,7 +109,8 @@ int main(void)
     CHECK_EQI(frames, USB_DAC_MAX_FRAMES + 1, "all frames + one repeat");
     CHECK_EQI(sink.repeated, 1, "repeat counted");
     CHECK_EQI(rb_read(&rb, s_read, frames * 8), frames * 8, "all frames readable");
-    CHECK_EQI(s_read[2 * USB_DAC_MAX_FRAMES], (uint32_t)0x113Fu << 16,
+    CHECK_EQI(s_read[2 * USB_DAC_MAX_FRAMES],
+              (uint32_t)(0x1100u | (USB_DAC_MAX_FRAMES - 1u)) << 16,
               "repeated frame is the packet's last frame (left)");
 
     TEST("usb_dac_sink: malformed length is ignored");

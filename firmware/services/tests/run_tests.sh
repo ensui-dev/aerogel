@@ -39,7 +39,7 @@ $CC $CFLAGS -I.. -I../.. -o .work/test_bt_link test_bt_link.c ../bt_link.c \
     ../bt_store.c ../bt_proto.c ../log.c ../fs_host.c ../file_io.c
 $CC $CFLAGS -I.. -I../.. -o .work/test_art_pack test_art_pack.c ../art_pack.c ../fs_host.c \
     ../../drivers/display.c ../../drivers/panel_init_rknanoc.c ../../drivers/font.c \
-    ../../drivers/font8x8.c ../../drivers/panel_io_sim.c
+    ../../drivers/font8x8.c ../../drivers/font12_host.c ../../drivers/panel_io_sim.c
 
 .work/test_settings
 .work/test_settings_store

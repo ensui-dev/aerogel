@@ -1,7 +1,7 @@
 /*
  * test_media_scan.c — host test for the index scanner (BRNOMT-74).
  *
- * The host FS backend maps /Internal and /SD under .work, and the tag reader
+ * The host FS backend maps /Internal and /SD under ROOT, and the tag reader
  * finds no tags in these dummy files: the records must then carry the filename
  * (extension stripped) as the title, skip non-audio files and ignore nothing
  * else. An aborting progress callback must leave the previous index current.
@@ -16,6 +16,10 @@
 #include "media_db.h"
 #include "media_scan.h"
 #include "scratch.h"
+
+/* Its own tree: the walk indexes every audio file under the root, and
+ * test_folder_sort leaves its fixtures (/SD/Mix/...) under .work. */
+#define ROOT ".work/scan"
 
 static int s_checks;
 static int s_failures;
@@ -77,19 +81,20 @@ int main(void)
 
     printf("== media_scan: walk + records ==\n");
     (void)mkdir(".work", 0777);
-    (void)mkdir(".work/Internal", 0777);
-    (void)mkdir(".work/Internal/Music", 0777);
-    (void)mkdir(".work/Internal/.rechord", 0777);
-    (void)mkdir(".work/SD", 0777);
-    fs_host_set_root(".work");
+    (void)mkdir(ROOT, 0777);
+    (void)mkdir(ROOT "/Internal", 0777);
+    (void)mkdir(ROOT "/Internal/Music", 0777);
+    (void)mkdir(ROOT "/Internal/.rechord", 0777);
+    (void)mkdir(ROOT "/SD", 0777);
+    fs_host_set_root(ROOT);
     media_db_close();
-    (void)remove(".work/Internal/.rechord/INDEX.A");
-    (void)remove(".work/Internal/.rechord/INDEX.B");
+    (void)remove(ROOT "/Internal/.rechord/INDEX.A");
+    (void)remove(ROOT "/Internal/.rechord/INDEX.B");
     /* the abort case creates extra files: a second run must not see them */
     for (int k = 0; k < 8; k++) {
         char p[64];
 
-        snprintf(p, sizeof p, ".work/Internal/Music/extra %d.wav", k);
+        snprintf(p, sizeof p, ROOT "/Internal/Music/extra %d.wav", k);
         (void)remove(p);
     }
     put("/Internal/Music/01 First.mp3");
@@ -132,7 +137,7 @@ int main(void)
         CHECK(has_path("SD/Second.flac") == 1);
         media_db_close();
 
-        (void)remove(".work/SD/Third.mp3");      /* deleted file */
+        (void)remove(ROOT "/SD/Third.mp3");      /* deleted file */
         CHECK(media_scan_update(0) == 0);
         CHECK(media_db_open() == FS_OK);
         CHECK(media_db_count() == 2);
@@ -176,7 +181,7 @@ int main(void)
      * in the shared scratch region). The depth-9 file must not be indexed; the
      * shallow files still must be. */
     {
-        char host[160] = ".work/Internal/Music";
+        char host[160] = ROOT "/Internal/Music";
         char dev[160] = "/Internal/Music";
         int d;
 
@@ -212,12 +217,12 @@ int main(void)
             "A Very Long Album Directory Name That Pushes The Path Past Eighty";
         const char *full =
             "Internal/A Very Long Album Directory Name That Pushes The Path Past Eighty/01 A Long Track Name.flac";
-        char hd[256], dd[256], df[320], zdir[240];
+        char hd[264], dd[256], df[320], zdir[240];
         media_rec_t r;
         uint32_t i, n;
         int found = 0, k;
 
-        snprintf(hd, sizeof hd, ".work/Internal/%s", dir);
+        snprintf(hd, sizeof hd, ROOT "/Internal/%s", dir);
         snprintf(dd, sizeof dd, "/Internal/%s", dir);
         (void)mkdir(hd, 0777);
         snprintf(df, sizeof df, "%s/01 A Long Track Name.flac", dd);
@@ -226,7 +231,7 @@ int main(void)
         for (k = 0; k < 230; k++)          /* a dir name that cannot fit */
             zdir[k] = 'Z';
         zdir[230] = '\0';
-        snprintf(hd, sizeof hd, ".work/Internal/%s", zdir);
+        snprintf(hd, sizeof hd, ROOT "/Internal/%s", zdir);
         snprintf(dd, sizeof dd, "/Internal/%s", zdir);
         (void)mkdir(hd, 0777);
         snprintf(df, sizeof df, "%s/too long.flac", dd);

@@ -24,28 +24,12 @@ UI_SRCS := ui.c \
            screens/eq_screen.c \
            screens/controls_screen.c
 
-TEST_SRCS := tests/main.c \
-             tests/mock_display.c \
-             tests/mock_services.c \
-             tests/test_screen_stack.c \
-             tests/test_ui_redraw.c \
-             tests/test_menu_nav.c \
-             tests/test_settings_keys.c \
-             tests/test_browser_pagination.c \
-             tests/test_eq_screen.c \
-             tests/test_player_keys.c \
-             tests/mock_eq.c \
-             ../theme/theme.c \
-             ../theme/themes_builtin.c
-
 BUILD := build
 
-test: $(BUILD)/ui_tests
-	./$(BUILD)/ui_tests
-
-$(BUILD)/ui_tests: $(UI_SRCS) $(TEST_SRCS)
-	mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -I. $(UI_SRCS) $(TEST_SRCS) -o $@
+# The host suite and its file list live in tests/run_tests.sh (the list here
+# had fallen behind the screens and no longer built).
+test:
+	sh tests/run_tests.sh
 
 target:
 	mkdir -p $(BUILD)/target

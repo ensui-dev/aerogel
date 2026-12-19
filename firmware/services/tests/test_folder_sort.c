@@ -64,7 +64,7 @@ static int read_all(const char *dir, uint32_t page, char names[][32],
         if (r == 0)
             *sorted = 0;
         for (k = 0; k < got; k++)
-            snprintf(names[pos + k], 32, "%s", s_page[k].name);
+            snprintf(names[pos + k], 32, "%.31s", s_page[k].name);
         pos += got;
     } while (got > 0 && pos < *total);
     return (int)pos;

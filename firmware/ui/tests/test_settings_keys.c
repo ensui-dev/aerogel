@@ -440,7 +440,7 @@ static void test_settings_volume_flush(void)
     CHECK_EQ_INT(mock_settings_save_count(), 3);
 }
 
-/* BRNOMT-105: MENU overlay — Shuffle/Repeat apply + persist, Playlist opens
+/* BRNOMT-105: MENU overlay — Shuffle/Repeat apply + persist, Queue opens
  * the live queue view (empty on the host mock) and BACK unwinds it. */
 static void test_quick_screen(void)
 {
@@ -457,7 +457,7 @@ static void test_quick_screen(void)
     CHECK(mock_display_text_find("Quick settings") >= 0);
     CHECK(mock_display_text_find("Shuffle") >= 0);
     CHECK(mock_display_text_find("Repeat") >= 0);
-    CHECK(mock_display_text_find("Playlist") >= 0);
+    CHECK(mock_display_text_find("Queue") >= 0);
 
     CHECK_EQ_INT(settings_screen_get()->shuffle, 0);
     e = ev(KEY_SELECT); ui_handle_event(&e);          /* Shuffle off -> on */
@@ -467,7 +467,7 @@ static void test_quick_screen(void)
     e = ev(KEY_SELECT); ui_handle_event(&e);          /* off -> all */
     CHECK_EQ_INT(settings_screen_get()->repeat_mode, 1);
 
-    e = ev(KEY_DOWN); ui_handle_event(&e);            /* Playlist */
+    e = ev(KEY_DOWN); ui_handle_event(&e);            /* Queue */
     e = ev(KEY_SELECT); ui_handle_event(&e);
     CHECK(ui_top_screen() == &quick_playlist_screen);
     mock_display_reset();

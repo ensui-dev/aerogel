@@ -15,13 +15,13 @@ mkdir -p "$OUT"
 
 $CC $CFLAGS -I.. -o "$OUT/test_display" \
     test_display.c ../display.c ../panel_init_rknanoc.c ../font.c ../font8x8.c \
-    ../panel_io_sim.c
+    ../font12_host.c ../panel_io_sim.c
 $CC $CFLAGS -I.. -o "$OUT/test_panel_init" \
     test_panel_init.c ../display.c ../panel_init_rknanoc.c ../font.c \
-    ../font8x8.c ../panel_io_sim.c
+    ../font8x8.c ../font12_host.c ../panel_io_sim.c
 $CC $CFLAGS -I.. -o "$OUT/test_font_ppm" \
     test_font_ppm.c ../display.c ../panel_init_rknanoc.c ../font.c ../font8x8.c \
-    ../panel_io_sim.c
+    ../font12_host.c ../panel_io_sim.c
 $CC $CFLAGS -I.. -o "$OUT/test_battery" \
     test_battery.c ../battery.c ../panel_io_sim.c
 

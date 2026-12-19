@@ -265,6 +265,19 @@ void settings_defaults(settings_t *s)
     snprintf(s->hold_vol, sizeof s->hold_vol, "skip");
 }
 
+/* settings_schema.c's view <-> store adapters look up store fields through
+ * settings_field() (services/settings.c, not linked here). This suite mocks
+ * settings_view_load / _save, so nothing in it calls the adapters; they are
+ * tested against the real store in test_settings_view.c. */
+void *settings_field(settings_t *s, const char *key, unsigned *size)
+{
+    (void)s;
+    (void)key;
+    if (size)
+        *size = 0;
+    return NULL;
+}
+
 /* ---- mock player (firmware/player API seam for browser/player_screen) ---- */
 
 static int  s_pl_open_rc;
@@ -843,4 +856,35 @@ int fsort_order(const char *dir, void *work, uint32_t bytes, uint32_t *n)
     (void)bytes;
     (void)n;
     return FS_ERR_UNSUPPORTED;
+}
+
+/* ---- AP30 seams the screens call: no aerogel.apx, games or index here ---- */
+#include "../../services/media_scan.h"
+#include "../../startup/apx.h"
+#include "../../startup/game_ap.h"
+#include "../../apx/x_pl.h"
+
+unsigned char g_apx_ok;                 /* 0: aerogel.apx not loaded */
+
+void apx_missing(void)
+{
+}
+
+void game_run(const char *rom)
+{
+    (void)rom;
+}
+
+int x_pl_play_file(const char *path, int start)
+{
+    (void)path;
+    (void)start;
+    return -1;
+}
+
+/* The fixtures use bare names ("f00"): every file counts as a track. */
+int media_scan_is_audio(const char *name)
+{
+    (void)name;
+    return 1;
 }

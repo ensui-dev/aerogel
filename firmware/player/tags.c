@@ -30,6 +30,8 @@
  * embedded NUL ends the value — so the index never stores raw high bytes or
  * NUL-laced strings (BRNOMT-92).
  */
+#include <string.h>
+
 #include "tags.h"
 
 /* Per-frame/per-entry scratch: enough for a text field (destinations are

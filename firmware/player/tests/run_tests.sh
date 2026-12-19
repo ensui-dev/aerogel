@@ -14,7 +14,8 @@ mkdir -p .work
 # adapter TUs' header includes (no separate build entries).
 PLAYER_SRCS="../player.c ../codecs/codec_registry.c ../codecs/wav.c \
              ../codecs/mp3.c ../codecs/flac.c ../tags.c ../ipc_b_mock.c \
-             ../bfs.c ../playlist.c"
+             ../bfs.c ../playlist.c ../codecs/dsd.c ../codecs/m4a.c \
+             ../codecs/ogg.c ../mp4_lite.c"
 
 # The shared codec_io dispatch wrappers now live in codec_io.c; both backends
 # (codec_io_stdio.c for host tests, codec_io_fs.c for the on-device FS path)

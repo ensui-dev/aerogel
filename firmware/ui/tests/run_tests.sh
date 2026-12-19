@@ -37,6 +37,7 @@ $CC $CFLAGS -I.. -I../.. -I../../services -I../../player -o .work/ui_tests \
     ../../theme/theme_file.c ../../theme/theme_runtime.c \
     ../../theme/theme_assets.c ../../theme/theme_skin.c \
     ../../audio/dac_filter.c \
+    ../../drivers/font.c ../../drivers/font8x8.c ../../drivers/font12_host.c \
     mock_display.c mock_services.c mock_eq.c -lm
 
 .work/ui_tests

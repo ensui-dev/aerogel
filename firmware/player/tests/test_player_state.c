@@ -13,6 +13,7 @@
 #include "ipc_b_mock.h"
 #include "mock_codec.h"
 #include "test_util.h"
+#include "vol_range.h"
 
 /* ---- event capture ---- */
 
@@ -271,7 +272,7 @@ int main(void)
     CHECK_EQI(player_set_volume(-23), PLAYER_OK, "set -23 dB");
     CHECK_EQI(player_get_volume(), -23, "get -23 dB");
     CHECK_EQI(player_set_volume(-100), PLAYER_OK, "under-range clamps");
-    CHECK_EQI(player_get_volume(), -60, "clamped to -60 dB");
+    CHECK_EQI(player_get_volume(), VOL_OFF_DB, "clamped to VOL_OFF_DB (off)");
     CHECK_EQI(player_set_volume(99), PLAYER_OK, "over-range clamps");
     CHECK_EQI(player_get_volume(), 20, "clamped to +20 dB");
 

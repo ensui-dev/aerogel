@@ -15,11 +15,11 @@
 #include "../theme.h"
 #include "../internal/hal.h"
 #include "../../services/library_extras.h"
+#include "vol_range.h"
 #ifdef BOARD_AP30
 #include "../../services/art_pack.h"
 #include "../../services/art_embed.h"
 #include "../../services/log.h"
-#include "vol_range.h"
 #include "drivers/font.h"   /* font_cells */
 #endif
 
