@@ -51,6 +51,28 @@ int main(void)
     CHECK_EQI(power_save_step(&ps, 1, 0, 0, 7600), POWER_SAVE_CORE_B,
               "no DAC flag when it is already down");
 
+    TEST("power_save: long pause");
+    power_save_init(&ps);
+    CHECK_EQI(power_save_pause_step(&ps, 0, 1000), 0, "playing: nothing");
+    CHECK_EQI(power_save_pause_step(&ps, 1, 2000), 0, "pause arms");
+    CHECK_EQI(power_save_pause_step(&ps, 1, 2000 + POWER_SAVE_PAUSE_MS - 1),
+              0, "just before the limit: nothing");
+    CHECK_EQI(power_save_pause_step(&ps, 1, 2000 + POWER_SAVE_PAUSE_MS), 1,
+              "at the limit: power down");
+    CHECK_EQI(power_save_pause_step(&ps, 1, 2000 + 3 * POWER_SAVE_PAUSE_MS),
+              0, "once per pause");
+    CHECK_EQI(power_save_pause_step(&ps, 0, 900000), 0, "resume disarms");
+    CHECK_EQI(power_save_pause_step(&ps, 1, 900001), 0, "next pause re-arms");
+    CHECK_EQI(power_save_pause_step(&ps, 1, 900001 + POWER_SAVE_PAUSE_MS), 1,
+              "and fires again");
+    power_save_init(&ps);
+    CHECK_EQI(power_save_pause_step(&ps, 1, 0xFFFFF000UL), 0,
+              "arms near the top of a 32-bit clock");
+    CHECK_EQI(power_save_pause_step(&ps, 1,
+                                    0xFFFFF000UL + POWER_SAVE_PAUSE_MS), 1,
+              "fires there too");
+    CHECK_EQI(power_save_pause_step(0, 1, 0), 0, "NULL: nothing");
+
     if (s_failures == 0) {
         printf("test_power_save: OK\n");
         return 0;

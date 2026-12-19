@@ -1013,10 +1013,17 @@ int player_play(void)
 
 int player_pause(void)
 {
+    ipc_b_status_t st;
+
     if (g.state != PLAYER_PLAYING)
         return PLAYER_ERR_STATE;
 
     ipc_b_pause(1);
+    /* The fade-out still played frames: take the position after it, so a
+     * resume that rebuilds the stream (a long pause, a PNG cover, USB DAC)
+     * goes on where the sound stopped instead of a fade length earlier. */
+    if (ipc_b_poll_state(&st) >= 0)
+        g.frames_consumed = st.frames_consumed;
     set_state(PLAYER_PAUSED);
     return PLAYER_OK;
 }

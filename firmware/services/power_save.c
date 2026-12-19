@@ -35,3 +35,22 @@ unsigned power_save_step(power_save_t *ps, int idle, int dac_ready,
         flags |= POWER_SAVE_CORE_B;
     return flags;
 }
+
+int power_save_pause_step(power_save_t *ps, int paused, unsigned long now)
+{
+    if (ps == 0)
+        return 0;
+    if (!paused) {
+        ps->armed = 0;
+        return 0;
+    }
+    if (!ps->armed) {
+        ps->armed = 1;
+        ps->since = now;
+        return 0;
+    }
+    if (ps->armed != 1 || now - ps->since < POWER_SAVE_PAUSE_MS)
+        return 0;
+    ps->armed = 2;                      /* once per pause */
+    return 1;
+}

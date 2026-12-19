@@ -139,6 +139,7 @@ static uint32_t s_index_cache = 0xFFFFFFFFu;  /* index track count, cached */
 
 static unsigned s_loop_seq;          /* last loop tick (WFI pacing)        */
 static power_save_t s_power_save;
+static power_save_t s_pause_save;    /* long pause: DAC down              */
 static uint8_t s_bt_ui;              /* last Bluetooth state seen by the UI */
 static jack_kind_t s_jack_prev = JACK_NONE;
 static unsigned long s_jack_ms;
@@ -2630,6 +2631,7 @@ void ap_ui_loop(void)
     jack_init();
     bt_link_init((unsigned long)ap_ms());
     power_save_init(&s_power_save);
+    power_save_init(&s_pause_save);
     s_idle_ms = ap_ms();
     s_input_ms = s_idle_ms;
     menu_screen_bind(&k_root);
@@ -3246,6 +3248,16 @@ void ap_ui_loop(void)
                     ipc_b_stop();      /* drop the warm start first */
                 ap_core_b_stop();
                 log_printf("power: core B off");
+            }
+            /* A long pause: end the paused stream and power the DAC path
+             * down (power_save.h). Play rebuilds the stream at the paused
+             * position, as after a PNG cover decode. Core B stays up. */
+            if (power_save_pause_step(&s_pause_save,
+                                      state == PLAYER_PAUSED &&
+                                      audio_output_is_ready(), now)) {
+                ipc_b_stop();
+                audio_output_power_off();
+                log_printf("power: dac off (paused)");
             }
         }
 
