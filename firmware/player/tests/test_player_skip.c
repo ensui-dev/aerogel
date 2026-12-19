@@ -11,6 +11,7 @@
 #include "mock_codec.h"
 #include "ipc_b_mock.h"
 #include "ipc_b.h"
+#include "playlist.h"
 #include "test_util.h"
 
 #include <stdio.h>
@@ -108,11 +109,82 @@ static void test_preopen_failure_is_not_fatal(void)
     CHECK(strcmp(ti.path, "c.mock") == 0, "preopen: skipped to C");
 }
 
+/* Core B refuses the next track after a rate change (its deferred hard
+ * start fails, e.g. a Vorbis file too large for B's heap): the list goes on
+ * with the next entry instead of ending in PLAYER_ERROR. */
+static const char *k_rate_paths[] = { "a.mock", "b48k.mock", "c.mock" };
+
+static int rate_resolver(uint16_t idx, char *path, int cap)
+{
+    if (idx >= 3)
+        return -1;
+    snprintf(path, (size_t)cap, "%s", k_rate_paths[idx]);
+    return 0;
+}
+
+static void run_list(unsigned max_iters)
+{
+    unsigned it;
+
+    for (it = 0; it < max_iters && player_get_state() == PLAYER_PLAYING; it++) {
+        ipc_b_mock_set_b_eof(1);
+        player_process();
+    }
+}
+
+static void test_b_refuses_after_rate_change(void)
+{
+    uint16_t list[3] = { 0, 1, 2 };
+    track_info_t ti;
+
+    fresh_player();
+    mock_codec_configure(0);            /* every file opens on the AP */
+    player_set_resolver(rate_resolver);
+    ipc_b_mock_set_b_decodes(1);
+    ipc_b_mock_set_b_eof(0);
+    ipc_b_mock_set_refuse("b48k");
+
+    CHECK_EQI(player_play_list(list, 3, 0), PLAYER_OK, "refuse: play list");
+    CHECK_EQI(player_process(), PLAYER_OK, "refuse: pre-open pass");
+    ipc_b_mock_set_b_eof(1);
+    CHECK_EQI(player_process(), PLAYER_OK, "refuse: A ends, B deferred");
+    player_process();                   /* drained: the deferred start */
+    CHECK_EQI(ipc_b_mock_refused_count(), 1, "refuse: B refused once");
+    CHECK_EQI(player_get_state(), PLAYER_PLAYING,
+              "refuse: the list goes on after the refused track");
+    CHECK_EQI(player_get_track(&ti), PLAYER_OK, "refuse: track query");
+    CHECK(strcmp(ti.path, "c.mock") == 0, "refuse: skipped to C");
+}
+
+/* Every later track refused, repeat all: the list stops after a bounded
+ * number of tries instead of opening the files forever. */
+static void test_all_refused_repeat_all_stops(void)
+{
+    uint16_t list[3] = { 0, 1, 2 };
+
+    fresh_player();
+    mock_codec_configure(0);
+    player_set_resolver(rate_resolver);
+    ipc_b_mock_set_b_decodes(1);
+    ipc_b_mock_set_b_eof(0);
+    player_set_repeat(PLAYLIST_REPEAT_ALL);
+
+    CHECK_EQI(player_play_list(list, 3, 0), PLAYER_OK, "all: play list");
+    ipc_b_mock_set_refuse(".mock");     /* A plays, then B refuses all */
+    run_list(1000);
+    CHECK(player_get_state() != PLAYER_PLAYING, "all: playback stopped");
+    CHECK(ipc_b_mock_refused_count() >= 3 && ipc_b_mock_refused_count() <= 20,
+          "all: a bounded number of tries");
+    player_set_repeat(PLAYLIST_REPEAT_OFF);
+}
+
 int main(void)
 {
     TEST("player skip unplayable");
     test_skip_on_advance();
     test_preopen_failure_is_not_fatal();
+    test_b_refuses_after_rate_change();
+    test_all_refused_repeat_all_stops();
     if (failures == 0) {
         printf("test_player_skip: OK\n");
         return 0;

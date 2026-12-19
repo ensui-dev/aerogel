@@ -68,6 +68,8 @@ static int mock_open(void *vst, const char *path)
 
     st->frame = 0;
     st->cfg = g_cfg;
+    if (strstr(path, "48k") != 0)       /* a second format for rate changes */
+        st->cfg.sample_rate = 48000;
     return CODEC_OK;
 }
 

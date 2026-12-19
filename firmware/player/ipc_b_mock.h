@@ -23,6 +23,10 @@ void ipc_b_mock_set_sink(ipc_b_mock_sink_fn fn, void *user);
 
 /* Force the supervisor into IPC_B_FAULT ("B is gone") on the next poll. */
 void ipc_b_mock_set_fault(int on);
+/* Host-only: Core B refuses every track whose path contains `match` (start
+ * and gapless hand-off fail; NULL or "" = none); refused starts counted. */
+void ipc_b_mock_set_refuse(const char *match);
+int  ipc_b_mock_refused_count(void);
 
 /* Phase 3c knobs: pretend Core B is the PCM producer (the player then skips
  * its own decode and takes the B-side gapless hand-off path). `b_eof` is the

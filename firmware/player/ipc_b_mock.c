@@ -18,6 +18,8 @@
 #include "ipc_b_mock.h"
 #include "ringbuf.h"
 
+#include <string.h>
+
 #define MOCK_TICKS_TO_NEGOTIATE 2   /* polls before the /1 -> /4 step    */
 #define MOCK_SINK_CHUNK_FRAMES  64  /* sink callback granularity         */
 
@@ -55,6 +57,25 @@ static char g_preopen_path[208];
 static int  g_preopen_valid = 0;
 static int g_rg_gain = 32768;    /* last published IPC_C_RG (host hook)   */
 static int g_rg_calls = 0;
+static const char *g_refuse;         /* B refuses paths containing this   */
+static int g_refused;
+
+void ipc_b_mock_set_refuse(const char *match)
+{
+    g_refuse = match;
+    g_refused = 0;
+}
+
+int ipc_b_mock_refused_count(void)
+{
+    return g_refused;
+}
+
+static int refused(const ipc_b_track_t *track)
+{
+    return g_refuse != 0 && g_refuse[0] != '\0' && track->path != 0 &&
+           strstr(track->path, g_refuse) != 0;
+}
 
 void ipc_b_mock_set_frames_per_tick(int frames)
 {
@@ -111,6 +132,8 @@ int ipc_b_init(void)
     g_preopen_valid = 0;
     g_rg_gain = 32768;
     g_rg_calls = 0;
+    g_refuse = 0;
+    g_refused = 0;
     return 0;
 }
 
@@ -119,6 +142,11 @@ int ipc_b_start(const ipc_b_track_t *track, int fade_in)
     if (track == NULL || track->channels < 1 || track->channels > 2 ||
         track->sample_rate <= 0)
         return -1;
+    if (refused(track)) {
+        g_refused++;
+        g_state = IPC_B_FAULT;
+        return -1;
+    }
 
     g_last_start_fade = fade_in ? 1 : 0;
     g_track = *track;
@@ -343,7 +371,7 @@ int ipc_b_next(const ipc_b_track_t *track)
     if (!g_b_decodes)
         return -1;
     if (track == 0 || track->path == 0 || !g_preopen_valid ||
-        !path_eq(g_preopen_path, track->path))
+        !path_eq(g_preopen_path, track->path) || refused(track))
         return -1;
     g_preopen_valid = 0;
     g_next_count++;

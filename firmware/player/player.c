@@ -58,6 +58,7 @@ typedef struct
                                       /* change on Core B): wait for the  */
                                       /* ring to drain, then stop/start   */
     int             preload_done;     /* next-file pre-open already tried */
+    int             refused;          /* tracks Core B refused in a row   */
 
     /* Next track opened ahead of the boundary (BRNOMT-73). While `pending_valid`
      * the codec in codec_mem IS the next track's, but g.track/g.fmt keep
@@ -902,7 +903,9 @@ static int advance_playlist(int hard)
             continue;                   /* missing record: skip */
         }
         g.peek_valid = 0;
-        rc = advance_to(path, hard);
+        /* After a start Core B refused (do_error()) the stream is down: the
+         * next entry needs a hard start, there is no stream to continue. */
+        rc = advance_to(path, hard || g.state == PLAYER_ERROR);
         if (rc == PLAYER_OK)
             return PLAYER_OK;
         /* open_codec_only() logged the path + reason; try the next entry. */
@@ -911,6 +914,19 @@ static int advance_playlist(int hard)
     player_stop();
     emit(PLAYER_EV_ERROR);
     return PLAYER_ERR;
+}
+
+/* Core B refused the next track of a list at an automatic boundary (it
+ * cannot decode it, e.g. a Vorbis file too large for its heap) or failed in
+ * it: go on with the next entry, as advance_playlist() does for a file the
+ * AP cannot open. Bounded: after PLAYER_ADVANCE_SKIPS such tracks in a row
+ * (none reached its end) the list stops, so a folder of files B refuses
+ * with repeat on does not open them forever. */
+static int skip_refused(void)
+{
+    if (playlist_count(&g.list) <= 0 || ++g.refused > PLAYER_ADVANCE_SKIPS)
+        return PLAYER_ERR;
+    return advance_playlist(0);
 }
 
 /* ---- public API ---- */
@@ -1193,6 +1209,7 @@ int player_load_list(const uint16_t *idx, int n, int start)
     /* A new list starts a new album context. The caller sets the queue source
      * BEFORE this call so AUTO can already resolve the first track. */
     rg_set_prev_album(0);
+    g.refused = 0;
     rc = open_track(path);          /* leaves the player STOPPED */
     if (rc != PLAYER_OK)
         return rc;
@@ -1437,10 +1454,11 @@ int player_process(void)
          * (restart_pending) so the previous tail is not truncated. */
         if (st.b_error) {
             do_error();
-            return PLAYER_ERR;
+            return skip_refused();
         }
         if (st.b_eof && !g.eof) {
             g.eof = 1;
+            g.refused = 0;              /* a track played to its end */
             if (playlist_count(&g.list) > 0) {
                 if (playlist_has_next(&g.list)) {
                     int rc = advance_playlist(0);
@@ -1564,8 +1582,11 @@ int player_process(void)
     /* Final boundary: the decoder drained AND the sink consumed everything
      * (AP-decode path), or a deferred Core-B hard restart is due. */
     if ((g.eof || g.restart_pending) && st.ring_wr == st.ring_rd) {
-        if (g.restart_pending)
-            return restart_stream();     /* format change: drain done */
+        if (g.restart_pending) {         /* format change: drain done */
+            int rc = restart_stream();
+
+            return rc == PLAYER_OK ? rc : skip_refused();
+        }
         if (playlist_count(&g.list) > 0) {
             int rc = advance_playlist(0);
             if (rc != PLAYER_OK)

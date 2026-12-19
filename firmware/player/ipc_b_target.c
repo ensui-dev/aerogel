@@ -426,6 +426,12 @@ static int b_cmd_wait(uint32_t seq)
                    "bstall %u)", (unsigned)cmd, log_now_ms() - t0,
                    (unsigned)CTRL[IPC_C_BSTATE], (int)CTRL[IPC_C_BERR],
                    (unsigned)CTRL[IPC_C_BSTALL]);
+        /* B does not answer: its decoder is stuck (a file it cannot parse).
+         * Reset it now, so the next start (the player goes on with the next
+         * track of a list) gets a fresh core and a reloaded overlay, not
+         * another timeout. */
+        ap_core_b_stop();
+        s_ovl_loaded = 0;
         return -1;
     }
     if (CTRL[IPC_C_BSTATE] != IPC_BS_OPEN) {
