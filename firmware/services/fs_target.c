@@ -1626,8 +1626,18 @@ static int ex_set_update(const vol_t *v, uint32_t valid, uint32_t alloc,
     sum = ex_set_sum(set, n);
     set[2] = (uint8_t)sum;
     set[3] = (uint8_t)(sum >> 8);
-    /* Stream entry first (it carries the change), the primary with the new
-     * checksum last; names are unchanged. */
+    /* Names are unchanged. The stream entry and the primary (new checksum)
+     * usually share a sector: then ONE write, so a power cut leaves the old
+     * set or the new one. Written one at a time, a cut in between left a set
+     * whose checksum is wrong, which fsck.exfat / chkdsk delete and Linux
+     * hides (power-cut sweep: every LOG/state/playlist store on exFAT). */
+    if (s_x_lba[1] == s_x_lba[0]) {
+        if (v->rd(v->base + s_x_lba[0], 1u, sec) != 0)
+            return FERR(54);
+        memcpy((uint8_t *)sec + s_x_off[1], set + 32u, 32u);
+        memcpy((uint8_t *)sec + s_x_off[0], set, 32u);
+        return sec_write(v, s_x_lba[0], sec) != FS_OK ? FERR(55) : FS_OK;
+    }
     if (slot_write(v, s_x_lba[1], s_x_off[1], set + 32u) != FS_OK)
         return FERR(54);
     if (slot_write(v, s_x_lba[0], s_x_off[0], set) != FS_OK)
@@ -1758,14 +1768,20 @@ int fs_target_file_create(const char *path, uint32_t bytes)
         return s_ent.is_dir ? FS_ERR_OPEN : FS_OK;  /* exists: idempotent */
 
     if (v->type == T_EXFAT) {
-        /* Preallocate `bytes` as a chain; the file starts EMPTY
-         * (ValidDataLength 0): no zeroing pass, bytes past VDL are zero. */
+        /* Preallocate `bytes` as a chain, zeroed, and size the file to
+         * `bytes` as on FAT (fs.h: "allocated and zero-filled up front").
+         * It used to start EMPTY (ValidDataLength 0), and every caller that
+         * patches inside the preallocation was refused: the cover cache
+         * (ARTCACHE) never stored a cover on an exFAT card. */
         uint32_t cl = v->spc * 512u, n = (bytes + cl - 1u) / cl;
-        uint32_t head = 0, tail = 0;
+        uint32_t head = 0, tail = 0, c;
 
         if (n && ex_grow((vol_t *)v, n, &head, &tail) != FS_OK)
             return FS_ERR_IO;
-        return ex_dirent_add(v, &parent, name, nlen, 0, head, 0u,
+        for (c = head, i = 0; i < n; i++, c = fat_next(v, c))
+            if (c < 2u || ex_zero_clus(v, c) != FS_OK)
+                return FS_ERR_IO;
+        return ex_dirent_add(v, &parent, name, nlen, 0, head, bytes,
                              n * cl);                         /* commit */
     }
 
