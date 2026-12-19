@@ -509,6 +509,17 @@ static void pump_dir(void)
         fs_pump();
 }
 
+/* The path of the folder the resume cursor belongs to (valid while s_lc_v
+ * is set). Listing that folder chunk by chunk, or entry by entry, then skips
+ * walking the path again: a directory read per level, which also evicted the
+ * folder's own sector from the one-sector cache. Longer paths walk as before. */
+static char s_lc_path[128];
+
+static int lc_path_is(const char *path)
+{
+    return s_lc_path[0] != '\0' && strcmp(path, s_lc_path) == 0;
+}
+
 static int resolve(const char *path, const vol_t **pv)
 {
     const vol_t *v = NULL;
@@ -592,8 +603,18 @@ static int list_dir_body(const char *path, uint32_t index, fs_dirent_t *out,
 {
     const vol_t *v;
     uint32_t total = 0, count = 0;
-    int r = resolve(path, &v);
+    int r;
     cur_t d;
+
+    if (!out_total && index != 0u && s_lc_v != NULL && index == s_lc_next &&
+        lc_path_is(path)) {
+        v = s_lc_v;                     /* the resume below takes s_lc_d */
+        s_ent.clus = s_lc_clus;
+        s_ent.is_dir = 1;
+        r = 0;
+    } else {
+        r = resolve(path, &v);
+    }
 
     if (out_count) *out_count = 0;
     if (out_total) *out_total = 0;
@@ -643,6 +664,10 @@ static int list_dir_body(const char *path, uint32_t index, fs_dirent_t *out,
                 s_lc_clus = dclus;
                 s_lc_next = total;
                 s_lc_d = d;
+                if (strlen(path) < sizeof s_lc_path)
+                    strcpy(s_lc_path, path);
+                else
+                    s_lc_path[0] = '\0';
                 break;
             }
         }
