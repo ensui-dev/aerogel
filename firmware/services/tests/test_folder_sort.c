@@ -166,6 +166,65 @@ int main(void)
     CHECK(s_raw[5] == 5);
     scratch_release(SCRATCH_OWNER_INDEX);
 
+    /* A big folder compares a name prefix only: a number cut at the end of
+     * the prefix must still sort after the numbers that fit ("Track 1000"
+     * after "Track 999", not with "Track 100"). The prefix length is what
+     * build() gives each key: the region after the order array and the
+     * listing chunk (8 entries), shared by FSORT_MAX keys, minus the folder
+     * flag and the NUL. */
+    {
+        uint32_t room = (SCRATCH_BYTES - FSORT_MAX * 2u -
+                         8u * (uint32_t)sizeof(fs_dirent_t)) / FSORT_MAX - 2u;
+        char fits[64] = "/SD/Big/Track ", cut[64] = "/SD/Big/Track 1";
+        char path[64];
+        size_t base = strlen("Track ");
+
+        (void)mkdir(".work/SD/Big", 0777);
+        for (i = base; i < room; i++)          /* "Track 99..9": just fits */
+            strcat(fits, "9");
+        for (i = base + 1; i <= room; i++)     /* "Track 100..0": one more */
+            strcat(cut, "0");
+        put(cut);
+        put("/SD/Big/Track a");
+        put(fits);
+        put("/SD/Big/Track 5");
+        for (i = 0; i < FSORT_MAX - 4u; i++) {
+            snprintf(path, sizeof path, "/SD/Big/zz%04u", (unsigned)i);
+            put(path);
+        }
+        CHECK(fsort_list("/SD/Big", 0, s_page, s_raw, 4, &got, &total) == 1);
+        CHECK(got == 4 && total == FSORT_MAX);
+        CHECK(strcmp(s_page[0].name, "Track 5") == 0);
+        CHECK(strcmp(s_page[1].name, fits + strlen("/SD/Big/")) == 0);
+        CHECK(strcmp(s_page[2].name, cut + strlen("/SD/Big/")) == 0);
+        CHECK(strcmp(s_page[3].name, "Track a") == 0);
+    }
+
+    /* A number that starts exactly at the cut leaves no digit in the key:
+     * no ':' then, and the character before the cut still counts
+     * ("mm.. 12" before "mm..-x": ' ' < '-'). */
+    {
+        uint32_t room = (SCRATCH_BYTES - FSORT_MAX * 2u -
+                         8u * (uint32_t)sizeof(fs_dirent_t)) / FSORT_MAX - 2u;
+        char a[64] = "/SD/Big2/", b[64], path[64];
+
+        (void)mkdir(".work/SD/Big2", 0777);
+        for (i = 1; i < room; i++)
+            strcat(a, "m");
+        strcpy(b, a);
+        strcat(a, " 12");
+        strcat(b, "-x");
+        put(b);
+        put(a);
+        for (i = 0; i < FSORT_MAX - 2u; i++) {
+            snprintf(path, sizeof path, "/SD/Big2/zz%04u", (unsigned)i);
+            put(path);
+        }
+        CHECK(fsort_list("/SD/Big2", 0, s_page, s_raw, 2, &got, &total) == 1);
+        CHECK(strcmp(s_page[0].name, a + strlen("/SD/Big2/")) == 0);
+        CHECK(strcmp(s_page[1].name, b + strlen("/SD/Big2/")) == 0);
+    }
+
     /* Empty folder and a missing one. */
     (void)mkdir(".work/SD/Empty", 0777);
     CHECK(fsort_list("/SD/Empty", 0, s_page, s_raw, 12, &got, &total) == 1);

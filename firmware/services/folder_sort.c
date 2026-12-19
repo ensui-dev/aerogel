@@ -135,11 +135,14 @@ typedef struct {
     uint32_t seen;
 } keys_ctx_t;
 
+#define IS_DIGIT(ch) ((ch) >= '0' && (ch) <= '9')
+
 static void keys_visit(void *ctx, uint32_t pos, const fs_dirent_t *e)
 {
     keys_ctx_t *c = (keys_ctx_t *)ctx;
     uint8_t *k;
     size_t n;
+    int mark = 0;
 
     c->seen++;
     if (pos >= c->cap)
@@ -147,9 +150,24 @@ static void keys_visit(void *ctx, uint32_t pos, const fs_dirent_t *e)
     k = c->keys + pos * c->kl;
     k[0] = e->is_dir ? 0u : 1u;         /* folders first */
     n = strlen(e->name);
-    if (n > c->kl - 2u)
+    if (n > c->kl - 2u) {
         n = c->kl - 2u;
+        /* A cut through a number would compare the digits left ("Track
+         * 1000" as 100, before "Track 999"). Put ':' where the number starts
+         * instead: no FAT/exFAT name holds it, and it sorts after every
+         * digit and before letters, like a number bigger than any that fits
+         * (two such numbers tie and keep the listing order). */
+        if (IS_DIGIT(e->name[n])) {
+            while (n > 0 && IS_DIGIT(e->name[n - 1]))
+                n--;
+            /* A number that starts right at the cut left no digit in the
+             * key: nothing to mark (and no room for the ':'). */
+            mark = n < c->kl - 2u;
+        }
+    }
     memcpy(k + 1, e->name, n);
+    if (mark)
+        k[1 + n++] = ':';
     k[1 + n] = '\0';
 }
 

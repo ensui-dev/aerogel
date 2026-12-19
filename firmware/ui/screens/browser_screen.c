@@ -41,6 +41,17 @@ static browser_state_t s_state;
 static uint16_t        s_win_raw[BROWSER_WINDOW];
 static char            s_root[BROWSER_PATH_MAX];
 static int             s_use_skin;
+static int             s_win_sorted;   /* the window came back sorted */
+
+/* Folder names end in "/" while the folder is shown in the card's order
+ * (Sort files: Off, or a folder that can't be sorted): folders and files are
+ * mixed then, and nothing else tells them apart. */
+static const char *browser_name(const fs_dirent_t *ent, char *buf, int cap)
+{
+    snprintf(buf, (size_t)cap, ent->is_dir && !s_win_sorted ? "%s/" : "%s",
+             ent->name);
+    return buf;
+}
 
 static const char *browser_label(int index, char *buf, int cap)
 {
@@ -53,8 +64,7 @@ static const char *browser_label(int index, char *buf, int cap)
     if (widx >= s_state.win_count)
         return "";
     ent = &s_state.window[widx];
-    snprintf(buf, (size_t)cap, "%s", ent->name);
-    return buf;
+    return browser_name(ent, buf, cap);
 }
 
 static theme_skin_list_source_t s_source = { 0, browser_label, 0 };
@@ -124,6 +134,7 @@ static void browser_fetch_window(void)
         s_state.mounted = true;
         return;
     }
+    s_win_sorted = rc == 1;
     s_state.win_count = got;
     s_state.total = total;
     s_state.mounted = true;
@@ -301,6 +312,7 @@ static void browser_screen_draw(void)
         uint32_t widx = (uint32_t)abs_idx - s_state.win_start;
         int y = THEME_MENU_TOP + row * THEME_ITEM_H;
         const fs_dirent_t *ent;
+        char label[FS_NAME_MAX + 2];
         bool selected;
 
         if (abs_idx >= (int)s_state.total || widx >= s_state.win_count)
@@ -308,7 +320,8 @@ static void browser_screen_draw(void)
         ent = &s_state.window[widx];
         selected = abs_idx == s_state.cursor;
 
-        menu_draw_item(y, ent->name, NULL, selected);
+        menu_draw_item(y, browser_name(ent, label, (int)sizeof label), NULL,
+                       selected);
     }
 
     /* footer: names + counts only */
