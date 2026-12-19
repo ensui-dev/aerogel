@@ -67,11 +67,18 @@ void ovl_heap_reset(void)
     s_heap0->free = 1u;
 }
 
+/* The block after b, or 0 at the end of the heap. Every block is at least a
+ * header and ends inside the heap: a size that a decoder overwrote (a crafted
+ * file) ends the walk, so the allocation fails instead of walking in circles. */
 static blk_t *next_blk(blk_t *b)
 {
     uintptr_t n = (uintptr_t)b + b->size;
+    blk_t *m = (blk_t *)n;
 
-    return n < s_heap_end ? (blk_t *)n : 0;
+    if (n < (uintptr_t)b + sizeof(blk_t) || n > s_heap_end - sizeof(blk_t) ||
+        m->size < sizeof(blk_t) || m->size > s_heap_end - n)
+        return 0;
+    return m;
 }
 
 size_t ovl_heap_free_bytes(void)
