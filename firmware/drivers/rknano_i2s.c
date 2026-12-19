@@ -101,6 +101,8 @@ void cru_gate(int gate_id, int enable)
 
     if (enable)
         v &= ~bit;
+    else
+        v |= bit;                            /* 1 = clock off */
     CRU_GATE(group) = (v & 0x0000FFFFu) | 0xFFFF0000u;
 }
 

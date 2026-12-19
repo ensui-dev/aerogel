@@ -16,8 +16,8 @@ int ap_core_b_start(void);
 /* Last value observed at shared[0] (diagnostics). */
 uint32_t ap_core_b_magic(void);
 
-/* Hold Core B in reset + gate its clock (SDK BcoreDev_ShutOff). The caller
- * must have stopped its stream first; a later ap_core_b_start() reloads it. */
+/* Hold Core B in reset (its clock stays on: core_b.c). The caller must
+ * have stopped its stream first; a later ap_core_b_start() reloads it. */
 void ap_core_b_stop(void);
 
 /* 1 after a successful start, until ap_core_b_stop(). */

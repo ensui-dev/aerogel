@@ -97,13 +97,15 @@ int ap_core_b_start(void)
     return -1;
 }
 
-/* Stop Core B the way the vendor SDK does (BcoreDev_ShutOff): hold the core
- * in reset and gate its clock. Its RAM stays intact, but the AP re-copies the
- * image and resets the IPC block on the next start, so no state is assumed. */
+/* Stop Core B: hold the core in reset. Its RAM stays intact, but the AP
+ * re-copies the image and resets the IPC block on the next start, so no
+ * state is assumed. HCLK_CAL_CORE stays on (the vendor SDK gates it): with
+ * it off, AP stores to HIGHRAM never complete, and the AP keeps using the
+ * shared block at 0x01020000 while Core B is down (b_after_core_start(),
+ * the PNG cover result, SHARED[0] below). */
 void ap_core_b_stop(void)
 {
     cru_rst(R_CAL_CORE_SRST, 1);
-    cru_gate(G_HCLK_CAL_CORE, 0);
     SHARED[0] = 0;
     s_magic = 0;
     s_running = 0;

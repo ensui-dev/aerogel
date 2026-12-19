@@ -588,13 +588,14 @@ void audio_output_power_off(void)
     s_fmt_valid = 0;
     /* Audio clocks off while idle. configure() enables every one of these
      * again before it touches I2C0/I2S1; PCLK_GPIO1 stays on because the
-     * panel and the GPIO writes need it. */
+     * panel and the GPIO writes need it, and PCLK_I2S1 (the register
+     * interface) because the I2S1 registers are still written after this:
+     * audio_output_stop()/detach() in ipc_b_stop() and on USB DAC entry. */
     cru_gate(G_CLK_ACODEC, 0);
     cru_gate(G_CLK_I2S1_SRC, 0);
     cru_gate(G_CLK_I2S1_FRAC, 0);
     cru_gate(G_CLK_I2S1_OUT, 0);
     cru_gate(G_CLK_I2S1, 0);
-    cru_gate(G_PCLK_I2S1, 0);
     cru_gate(G_PCLK_I2C0, 0);
     cru_gate(G_PCLK_ACODEC, 0);
 }
