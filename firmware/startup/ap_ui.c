@@ -397,11 +397,12 @@ static void sd_probe(void);
 static void emmc_probe(void)
 {
 #ifdef BOARD_AP30
-    /* AP30 internal storage is raw NAND behind the closed Rockchip FTL, not
-     * eMMC (CMD1 never answers; it used to cost 8 s of boot). Aerogel's
-     * files live on the SD card: mount it now, before settings/theme load,
-     * so the loop's card watcher starts from the current state. */
-    snprintf(s_emmc, sizeof s_emmc, "NAND, no driver");
+    /* AP30 internal storage is an SD NAND speaking SD 2.0 on the EMMC
+     * host, so the eMMC bring-up's CMD1 never answers (it used to cost 8 s
+     * of boot). Aerogel doesn't use it: its files live on the SD card. Mount
+     * that now, before settings/theme load, so the loop's card watcher
+     * starts from the current state. */
+    snprintf(s_emmc, sizeof s_emmc, "SD NAND, not used");
     s_sd_in = sd_present();
     sd_probe();
     return;
@@ -2024,7 +2025,11 @@ static const menu_item_t k_sys_items[] = {
     { "Rebuild index", NULL,       index_rebuild_run },
     { "Index",         index_text, NULL },
     { "Keys",          keys_text,  NULL },
+#ifdef BOARD_AP30
+    { "Internal",      emmc_text,  NULL },
+#else
     { "eMMC",          emmc_text,  NULL },
+#endif
     { "SD",            sd_text,    NULL },
     { "USB",           usb_text,   NULL },
     { "USB diag",      usbd_text,  NULL },
