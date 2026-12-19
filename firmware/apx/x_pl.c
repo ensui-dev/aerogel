@@ -117,13 +117,14 @@ typedef struct {
     fs_file_t *f;
     long off;                           /* file offset of buf[pos] */
     int len, pos;
+    int cut;                            /* a line was longer than the window */
     char buf[PL_LINE];
 } rd_t;
 
 static int rd_open(rd_t *r, const char *path, long off)
 {
     r->f = fs_open_read(path);
-    r->len = r->pos = 0;
+    r->len = r->pos = r->cut = 0;
     r->off = off;
     if (r->f == 0)
         return -1;
@@ -158,8 +159,12 @@ static int rd_line(rd_t *r, char *out, int cap)
         any = 1;
         if (ch == '\n')
             break;
-        if (ch != '\r' && n < cap - 1)
-            out[n++] = ch;
+        if (ch != '\r') {
+            if (n < cap - 1)
+                out[n++] = ch;
+            else
+                r->cut = 1;
+        }
     }
     out[n] = '\0';
     return n;
@@ -431,6 +436,8 @@ static int pl_edit(const char *path, int op, int a)
                     strcpy(pend, line);
                 else if (pn + strlen(line) + 2 <= sizeof pend)
                     snprintf(pend + pn, sizeof pend - pn, "\n%s", line);
+                else
+                    rc = -1;            /* would drop a line: refuse */
             }
             else if (op != OP_NAME || !is_head(line))
                 rc = out_put(ob, &on, line);
@@ -459,6 +466,11 @@ static int pl_edit(const char *path, int op, int a)
         k++;
     }
     fs_close(r.f);
+    /* The file is rewritten from what was read: a line cut at the window
+     * (a long path or title, easy with UTF-8) would be cut in the user's
+     * own playlist too. Leave the file as it is instead. */
+    if (r.cut)
+        rc = -1;
     if (rc == 0 && have) {               /* the last entry moved "down" */
         if (held[0][0])
             rc = out_put(ob, &on, held[0]);
