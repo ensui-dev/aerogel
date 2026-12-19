@@ -48,14 +48,45 @@ static uint32_t key_of(const char *path, uint32_t len)
     return h != 0u ? h : 1u;
 }
 
+/* A cache shorter than SLOTS x SLOT_BYTES (made on an exFAT card by a build
+ * that created files empty: every patch into it is refused and no cover is
+ * ever cached) is grown to its size with zeros, once per boot at most, from
+ * `buf` (PX_BYTES that the caller overwrites anyway). The appends stay in
+ * the clusters it already owns; a power cut leaves a shorter cache that the
+ * next boot grows on. */
+static void cache_grow(uint16_t *buf)
+{
+    static unsigned char tried;
+    unsigned long n;
+
+    if (tried || fs_size_file(CACHE, &n) != FS_OK)
+        return;                         /* none yet: it is made whole */
+    tried = 1;
+    if (n >= SLOTS * SLOT_BYTES)
+        return;
+    memset(buf, 0, PX_BYTES);
+    while (n < SLOTS * SLOT_BYTES) {
+        uint32_t k = SLOTS * SLOT_BYTES - (uint32_t)n;
+
+        if (k > PX_BYTES)
+            k = PX_BYTES;
+        if (fs_append(CACHE, buf, k) != FS_OK)
+            return;
+        n += k;
+    }
+}
+
 /* 1 = `key` cached (pixels read into dst when dst != NULL), 0 = not cached
  * (*slot = where to store it), -1 = no cache file. */
 static int probe(uint32_t key, uint32_t *slot, uint16_t *dst)
 {
-    fs_file_t *f = fs_open_read(CACHE);
+    fs_file_t *f;
     uint32_t hdr[2], s0 = key % SLOTS, i;
     int found = 0, empty = -1;
 
+    if (dst != 0)
+        cache_grow(dst);
+    f = fs_open_read(CACHE);
     if (f == 0)
         return -1;
     *slot = (s0 + ((key >> 16) & 1u)) % SLOTS;    /* both full: overwrite */
