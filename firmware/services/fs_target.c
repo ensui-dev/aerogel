@@ -1005,6 +1005,40 @@ static int resolve_parent(const char *path, const vol_t **pv, char *name,
  * extending the directory by a cluster when it is full (chained directories
  * only: the FAT16 root is fixed). Returns the first slot's volume-relative
  * LBA and byte offset, not `need` slots of coordinates. */
+/* FAT: an entry whose first byte is 0x00 ends the directory for every
+ * reader. A new set that goes behind such entries (it skipped the free tail
+ * of a sector, or the directory grew) would be invisible, so they become
+ * 0xE5 (free, keep reading) first: every one before (lba, off). */
+static int dir_unend_before(const vol_t *v, const ent_t *dir, uint32_t lba,
+                            uint32_t off)
+{
+    cur_t d;
+    const uint8_t *p;
+    uint32_t cur = 0, sec[128];
+    int have = 0;
+
+    cur_init(&d, v, dir);
+    while ((p = cur_next(&d)) != NULL) {
+        uint32_t l = d.clus == 0u ? v->root + d.sec
+                                  : clus_lba(v, d.clus) + d.sec;
+
+        if (l == lba && d.off - 32u == off)
+            break;                       /* the new set starts here */
+        if (p[0] != 0x00)
+            continue;
+        if (!have || l != cur) {
+            if (have && sec_write(v, cur, sec) != FS_OK)
+                return FS_ERR_IO;
+            if (v->rd(v->base + l, 1u, sec) != 0)
+                return FS_ERR_IO;
+            cur = l;
+            have = 1;
+        }
+        ((uint8_t *)sec)[d.off - 32u] = 0xE5u;
+    }
+    return (have && sec_write(v, cur, sec) != FS_OK) ? FS_ERR_IO : FS_OK;
+}
+
 static int dir_slots(const vol_t *v, const ent_t *dir, unsigned need,
                      uint32_t *lba, uint32_t *off)
 {
@@ -1019,6 +1053,10 @@ static int dir_slots(const vol_t *v, const ent_t *dir, unsigned need,
             uint32_t l = d.clus == 0u ? v->root + d.sec
                                       : clus_lba(v, d.clus) + d.sec;
 
+            /* A set stays inside one sector: dirent_add() writes its
+             * entries at off, off + 32, ... of the sector at lba. */
+            if (run != 0u && l != run_lba)
+                run = 0u;
             if (run == 0u) {
                 run_lba = l;
                 run_off = d.off - 32u;
@@ -1026,7 +1064,7 @@ static int dir_slots(const vol_t *v, const ent_t *dir, unsigned need,
             if (++run >= need) {
                 *lba = run_lba;
                 *off = run_off;
-                return FS_OK;
+                return dir_unend_before(v, dir, run_lba, run_off);
             }
             continue;
         }
@@ -1034,6 +1072,8 @@ static int dir_slots(const vol_t *v, const ent_t *dir, unsigned need,
     }
     if (dir->clus < 2u || dir->contig)
         return FS_ERR_UNSUPPORTED;       /* cannot grow this directory */
+    if (dir_unend_before(v, dir, 0xFFFFFFFFu, 0u) != FS_OK)
+        return FS_ERR_IO;                /* the new cluster must stay visible */
     {
         uint32_t last = dir->clus, next = fat_next(v, last), fresh, s;
 
@@ -1174,8 +1214,8 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
         ext[0] = '\0';
         elen = 0u;
         units = (nlen + 12u) / 13u;
-        if (units == 0u || units > 19u)
-            return FS_ERR_UNSUPPORTED;
+        if (units == 0u || units > 15u)
+            return FS_ERR_UNSUPPORTED;   /* the set fits one sector: <= 195 */
         need = (unsigned)units + 1u;
     }
 
