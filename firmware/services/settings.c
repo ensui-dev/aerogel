@@ -23,46 +23,6 @@
 /* Line scratch for streaming parse. */
 #define SETTINGS_LINE_MAX 128
 
-void settings_defaults(settings_t *s)
-{
-    if (s == NULL) {
-        return;
-    }
-    memset(s, 0, sizeof(*s));
-    /* Defaults = the documented sample configuration, except auto_off: the
-     * standby timer defaults to 5 min instead of the sample's 15. */
-    memcpy(s->play, "repeat_track", 12);
-    s->brightness = 8;
-    s->screen_off_min = 30;
-    s->auto_off_min = 5;    /* standby auto-off (ReChord default) */
-    memcpy(s->usb, "ask", 3);
-    memcpy(s->resume, "folder", 6);
-    memcpy(s->strip, "off", 3);
-    memcpy(s->tags, "on", 2);
-    memcpy(s->cpu, "auto", 4);
-    s->volume = -30;      /* BRNOMT-95: a fresh cfg must not start loud */
-    s->browse[0] = '\0';
-    s->cursor = 0;
-    memcpy(s->shuffle, "off", 3);
-    memcpy(s->repeat_mode, "off", 3);
-    memcpy(s->fade, "300", 3);   /* BRNOMT-67: 150/300/500 ms, off=0 */
-    s->theme[0] = '\0';          /* empty: boot uses Mono */
-    memcpy(s->replaygain, "auto", 5);   /* BRNOMT-106: off/track/album/auto */
-    memcpy(s->vol_orient, "normal", 7); /* BRNOMT-107: normal/swapped */
-    memcpy(s->hold_vol, "skip", 5);     /* BRNOMT-107: skip/seek */
-    memcpy(s->dac_filter, "fast_lin", 9); /* 0x02: the bring-up default */
-    memcpy(s->bt_level, "louder", 7);   /* wired level = ReChord's old behaviour */
-    memcpy(s->gain, "low", 4);          /* AP30 headphone gain: low/high */
-    memcpy(s->hidden, "hide", 5);       /* dot-named entries in lists: hide/show */
-    memcpy(s->sort, "on", 3);           /* Files A-Z (folder_sort.h): on/off */
-    memcpy(s->vol_show, "db", 3);       /* volume shown as db / pct */
-    memcpy(s->vol_step, "1", 2);        /* dB per wheel / key step: 1 / 5 / 10 */
-    memcpy(s->battery, "both", 5);      /* title row battery: both/icon/pct */
-    memcpy(s->scrobble, "off", 4);      /* /.scrobbler.log: off/on */
-    memcpy(s->clock, "on", 3);          /* time in the title row once set: on/off */
-    memcpy(s->lr, "open", 5);           /* D-pad Right in lists: open / page */
-}
-
 /* Copy src into dst (capacity cap), truncating safely. */
 static void copy_value(char *dst, unsigned long cap, const char *src)
 {
@@ -174,6 +134,67 @@ static const cfg_key_t k_keys[] = {
 };
 #define KEY_COUNT (sizeof k_keys / sizeof k_keys[0])
 
+/* Store one value into k_keys[i]'s field, as a config line would. */
+static void set_key(settings_t *s, unsigned i, const char *val)
+{
+    char *field = (char *)s + k_keys[i].off;
+
+    if (k_keys[i].size == 0)
+        (void)parse_int(val, (int *)(void *)field);
+    else
+        copy_value(field, k_keys[i].size, val);
+}
+
+/* Defaults = the documented sample configuration, except auto_off: the
+ * standby timer defaults to 5 min instead of the sample's 15. One entry per
+ * k_keys row, in the same order; NULL = 0 / empty. */
+static const char *const k_defaults[] = {
+    "repeat_track",   /* play */
+    "8",              /* brightness */
+    "30",             /* screen_off */
+    "5",              /* auto_off: standby auto-off (ReChord default) */
+    "ask",            /* usb */
+    "folder",         /* resume */
+    "off",            /* strip */
+    "on",             /* tags */
+    "auto",           /* cpu */
+    "-30",            /* volume: BRNOMT-95, a fresh cfg must not start loud */
+    NULL,             /* browse */
+    NULL,             /* cursor */
+    "off",            /* shuffle */
+    "off",            /* repeat_mode */
+    "300",            /* fade: BRNOMT-67, 150/300/500 ms, off=0 */
+    NULL,             /* theme: empty, boot uses Mono */
+    "auto",           /* replaygain: BRNOMT-106, off/track/album/auto */
+    "normal",         /* vol_orient: BRNOMT-107, normal/swapped */
+    "skip",           /* hold_vol: BRNOMT-107, skip/seek */
+    "fast_lin",       /* dac_filter: 0x02, the bring-up default */
+    "louder",         /* bt_level: wired level = ReChord's old behaviour */
+    "low",            /* gain: AP30 headphone gain, low/high */
+    "hide",           /* hidden: dot-named entries in lists, hide/show */
+    "on",             /* sort: Files A-Z (folder_sort.h), on/off */
+    "db",             /* vol_show: volume shown as db / pct */
+    "1",              /* vol_step: dB per wheel / key step, 1 / 5 / 10 */
+    "both",           /* battery: title row battery, both/icon/pct */
+    "off",            /* scrobble: /.scrobbler.log, off/on */
+    "on",             /* clock: time in the title row once set, on/off */
+    "open",           /* lr: D-pad Right in lists, open / page */
+    NULL,             /* theme_opts */
+};
+_Static_assert(sizeof k_defaults / sizeof k_defaults[0] == KEY_COUNT,
+               "k_defaults: one entry per k_keys row");
+
+void settings_defaults(settings_t *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    memset(s, 0, sizeof(*s));
+    for (unsigned i = 0; i < KEY_COUNT; i++)
+        if (k_defaults[i] != NULL)
+            set_key(s, i, k_defaults[i]);
+}
+
 /* Apply one "key=value" line. Returns 1 if a known key was applied,
  * 0 if the line was ignored. */
 static int parse_line(char *line, settings_t *s)
@@ -195,14 +216,9 @@ static int parse_line(char *line, settings_t *s)
     key = trim(key);            /* re-trim: " key " before '=' */
 
     for (unsigned i = 0; i < KEY_COUNT; i++) {
-        char *field = (char *)s + k_keys[i].off;
-
         if (strcmp(key, k_keys[i].key) != 0)
             continue;
-        if (k_keys[i].size == 0)
-            (void)parse_int(val, (int *)(void *)field);
-        else
-            copy_value(field, k_keys[i].size, val);
+        set_key(s, i, val);
         return 1;
     }
     return 0;                   /* unknown key: ignored by design */

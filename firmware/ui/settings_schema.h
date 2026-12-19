@@ -26,6 +26,7 @@
 #define RECHORD_UI_SETTINGS_SCHEMA_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include "../services/settings.h"
 
 #define RECHORD_BROWSE_PATH_MAX 64
@@ -85,19 +86,21 @@ typedef struct setting_opt {
     int         value;  /* value as stored in rechord_settings_t            */
 } setting_opt_t;
 
+/* Field widths: 16 bytes per key on the target (offsets < 64 KiB, values in
+ * int16_t). */
 typedef struct setting_schema {
     const char   *name;   /* exact config key name                          */
-    setting_kind_t kind;
-    size_t         offset;   /* offsetof() of the field in rechord_settings_t */
+    uint16_t       offset;   /* offsetof() of the field in rechord_settings_t */
+    uint8_t        kind;     /* setting_kind_t                                */
     /* 1 = shown in a Settings category. The rest stay in the schema so the
      * on-disk 15-key format is preserved and older configs keep round-
      * tripping, but they are not offered to the user (duplicates of the
      * playback controls, or hardware features that are not wired yet). */
-    int            visible;
+    uint8_t        visible;
     union {
-        struct { const setting_opt_t *opts; int count; } e; /* KIND_ENUM     */
-        struct { int min; int max; int step; }           r; /* KIND_INT      */
-        struct { int cap; }                              s; /* KIND_STR      */
+        struct { const setting_opt_t *opts; int16_t count; } e; /* KIND_ENUM */
+        struct { int16_t min; int16_t max; int16_t step; }   r; /* KIND_INT  */
+        struct { int16_t cap; }                              s; /* KIND_STR  */
     } u;
 } setting_schema_t;
 

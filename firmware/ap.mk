@@ -208,7 +208,8 @@ AP_LIBC_SRCS := \
   firmware/libc/mem.c \
   firmware/libc/str.c \
   firmware/libc/stdio_min.c \
-  firmware/libc/stdio_fs.c
+  firmware/libc/stdio_fs.c \
+  firmware/libc/div64.c
 
 # Player module (audio path): linked from milestone 2a. Includes the
 # target IPC backend (ipc_b_target.c) and the codecs — one file per codec

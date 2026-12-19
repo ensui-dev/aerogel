@@ -211,6 +211,44 @@ int main(void)
         CHECK_STR_EQ(back.theme_opts, "oscilloscope:1;glifo:1;");
     }
 
+    /* 7b. every key, schema or not, survives view -> store -> view with a
+     * non-default value (catches a store field mapped to the wrong key). */
+    {
+        settings_t store;
+        rechord_settings_t own, back;
+        int k;
+
+        settings_view_defaults(&own);
+        for (k = 0; k < SETTING_KEY_COUNT; k++) {
+            const setting_schema_t *sc = &setting_schema[k];
+            int *f = (int *)((char *)&own + sc->offset);
+
+            if (sc->kind == SETTING_KIND_ENUM)
+                *f = sc->u.e.opts[sc->u.e.count - 1].value;
+            else if (sc->kind == SETTING_KIND_INT)
+                *f = sc->u.r.max - k % 2;
+            else
+                snprintf((char *)f, (size_t)sc->u.s.cap, "Music/%d", k);
+        }
+        own.vol_orient = VOL_ORIENT_SWAPPED;
+        own.hold_vol = HOLD_VOL_SEEK;
+        own.bt_level = 0;
+        own.hp_gain = 1;
+        own.files_sort = 0;
+        own.hide_dot = 0;
+        own.vol_pct = 1;
+        own.vol_step = 10;
+        own.batt_show = 2;
+        own.scrobble = 1;
+        own.clock_bar = 0;
+        own.lr_page = 1;
+        own.dac_filter = 4;
+        snprintf(own.theme, sizeof own.theme, "paper");
+        settings_view_to_store(&own, &store);
+        settings_view_from_store(&store, &back);
+        CHECK(memcmp(&own, &back, sizeof own) == 0);
+    }
+
     /* 8. arguments */
     CHECK(settings_view_load(NULL) == -1);
     CHECK(settings_view_save(NULL) == -1);

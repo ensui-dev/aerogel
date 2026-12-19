@@ -16,7 +16,7 @@
 #include "rg_math.h"
 
 /* round(32768 * 10^(-d/20)), d = 0..100 dB */
-static const uint32_t ao_atten_db_q15[101] = {
+static const uint16_t ao_atten_db_q15[101] = {
     32768, 29205, 26029, 23198, 20675, 18427, 16423, 14637,
     13045, 11627, 10362, 9235, 8231, 7336, 6538, 5827,
     5193, 4629, 4125, 3677, 3277, 2920, 2603, 2320,
@@ -41,10 +41,10 @@ static const uint32_t ao_boost_db_q15[25] = {
 };
 
 /* round(32768 * 10^(-t/200)) / round(32768 * 10^(t/200)), t = 0..9 tenths */
-static const uint32_t ao_atten_tenth_q15[10] = {
+static const uint16_t ao_atten_tenth_q15[10] = {
     32768, 32393, 32022, 31656, 31293, 30935, 30581, 30231, 29885, 29543,
 };
-static const uint32_t ao_boost_tenth_q15[10] = {
+static const uint16_t ao_boost_tenth_q15[10] = {
     32768, 33147, 33531, 33920, 34312, 34710, 35112, 35518, 35929, 36345,
 };
 
