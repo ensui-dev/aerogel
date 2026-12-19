@@ -183,7 +183,7 @@ To go back to stock, run the same installer and choose
 | File system | **FAT32 or exFAT**, one partition (MBR). NTFS is not supported |
 | Free space | 8 MB or more for Aerogel's files (`/.rechord`) plus your music |
 | Folders | Any layout, up to 8 folders deep. Paths up to about 200 characters |
-| Needed files | `/.rechord/codecs/` (about 290 KB) for ALAC, AAC, Vorbis, Opus and smooth MP3. `/.rechord/FONT12.BIN` (about 1.5 MB) adds CJK text; without it the player uses its built-in Latin font |
+| Needed files | `/.rechord/bbcore.bin` (about 75 KB): Core B's program, nothing plays without it. `/.rechord/codecs/` (about 290 KB) for ALAC, AAC, Vorbis, Opus and smooth MP3. `/.rechord/FONT12.BIN` (about 1.5 MB) adds CJK text; without it the player uses its built-in Latin font |
 
 More detail: [docs/ap30/SD-Card.md](docs/ap30/SD-Card.md).
 

@@ -57,6 +57,24 @@ PYEOF
 stamp "$OUT/aerogel.apx" 0x58504141 apx_expect_crc
 stamp "$OUT/sort.ovl" 0x54524F53 fsort_expect_crc
 
+# bbcore.bin (drivers/core_b.c): Core B's image for the SD card, read into
+# Core B's work RAM (0x01031000) and copied to 0x01000000 at every start.
+# Same header and CRC as aerogel.apx; the image length goes into
+# bb_expect_len.
+"$PY" - "$OUT/bbcore/bb_core.bin" "$OUT/bbcore.bin" "$OUT/aerogel_ap30.bin" \
+    "$(arm-none-eabi-nm "$OUT/rechord_ap.elf" | awk '$3 == "bb_expect_len" {print $1}')" <<'PYEOF'
+import struct, sys
+img = open(sys.argv[1], 'rb').read()
+assert img and len(img) % 4 == 0, 'bb_core.bin'
+open(sys.argv[2], 'wb').write(struct.pack('<4I', 0x524F4342, 0x01031000 + 16 + len(img), 0, 0) + img)
+b = bytearray(open(sys.argv[3], 'rb').read())
+off = int(sys.argv[4], 16) - 0x03050000
+assert 0 <= off <= len(b) - 4 and struct.unpack_from('<I', b, off)[0] == 0
+struct.pack_into('<I', b, off, len(img))
+open(sys.argv[3], 'wb').write(b)
+PYEOF
+stamp "$OUT/bbcore.bin" 0x524F4342 bb_expect_crc
+
 size=$(wc -c < "$OUT/aerogel_ap30.bin")
 if [ "$size" -gt $((0x38000)) ]; then
     echo "aerogel_ap30.bin is $size bytes: larger than the 0x38000 code window" >&2

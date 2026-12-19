@@ -10,6 +10,14 @@
 #include "services/fs.h"
 #include "services/log.h"
 #include "player/ovl_abi.h"
+#ifdef BOARD_AP30
+#include "drivers/core_b.h"
+#define IMAGE_CRC32 bb_crc32           /* nibble table: ~4x the bitwise loop */
+#else
+#define IMAGE_CRC32 ovl_crc32
+#endif
+#include "ui/ui.h"
+#include "ui/screens/screens.h"
 
 extern uint8_t _apx_start[], _apx_load_end[], _apx_bss_end[];
 
@@ -34,7 +42,7 @@ int apx_image_load(const char *path, uint8_t *base, uint32_t want,
     fs_close(f);
     if (got != (long)want || h->magic != magic ||
         h->load_end != (uint32_t)base + want || h->crc != crc ||
-        ovl_crc32(base + sizeof *h, want - (uint32_t)sizeof *h) != crc) {
+        IMAGE_CRC32(base + sizeof *h, want - (uint32_t)sizeof *h) != crc) {
         log_printf("apx: wrong %s (%ld of %lu bytes)", path, got,
                    (unsigned long)want);
         return -2;
@@ -74,4 +82,6 @@ void apx_missing(void)
         panel_io_delay_ms(5);
     while (keys_power() || keys_adc() < 950)
         panel_io_delay_ms(5);
+    display_clear(0x0000u);     /* the caller's screen was drawn over: */
+    player_screen_art_invalidate(); /* it repaints from black, cover too */
 }

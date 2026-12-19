@@ -85,8 +85,15 @@ uint32_t Main(void)
 
     /* BRNOMT-68 phase 1: start Core B with our heartbeat image. Failure is
      * non-blocking (the AP keeps running; audio is unchanged). */
+#ifdef BOARD_AP30
+    /* AP30: the image is on the SD card, which is not mounted yet. Power
+     * the domain for the shared block; the player starts Core B. */
+    ap_core_b_power();
+    ap_boot_step(4, "Core B", "on demand", 100);
+#else
     b_rc = ap_core_b_start();
     ap_boot_step(4, "Core B", b_rc == 0 ? "ready" : "no", 100);
+#endif
 
 #if AP_MEM_PROBE || AP_MEM_OVERLAY
     panel_io_delay_ms(2000);   /* keep the probe/overlay row readable */

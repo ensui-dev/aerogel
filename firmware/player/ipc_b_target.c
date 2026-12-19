@@ -27,6 +27,9 @@
 #include "ovl_abi.h"
 #include "fs.h"
 #include "rechord_files.h"
+#ifdef BOARD_AP30
+#include "startup/apx.h"         /* apx_missing() */
+#endif
 
 #define CTRL ((volatile uint32_t *)IPC_SHARED_BASE)
 
@@ -93,15 +96,36 @@ static void b_after_core_start(void)
     g_eq_valid = keep_valid;
 }
 
-static int b_ensure_core(void)
+static uint32_t s_ovl_loaded;       /* the codec overlays, further down */
+
+/* tell = 1: a Play or a game the user asked for; a missing or foreign
+ * bbcore.bin is then shown once (a boot preload or a cover decode only fail). */
+static int b_ensure_core(int tell)
 {
+    int rc;
+
     if (ap_core_b_running())
         return 0;
     /* Zero the shared block while B is held in reset, so it cannot replay a
      * stale command sequence between release and the first real command. */
     b_after_core_start();
-    if (ap_core_b_start() != 0)
+#ifdef BOARD_AP30
+    s_ovl_loaded = 0;                   /* bbcore.bin is read through it */
+#endif
+    rc = ap_core_b_start();
+    if (rc != 0) {
+#ifdef BOARD_AP30
+        static int s_told;
+
+        if (rc == -2 && tell && !s_told) {  /* no bbcore.bin for this build */
+            s_told = 1;
+            apx_missing();
+        }
+#else
+        (void)tell;
+#endif
         return -1;
+    }
     log_printf("power: core B on");
     return 0;
 }
@@ -270,9 +294,8 @@ static uint32_t codec_id_for(const char *path)
 }
 
 /* ---- Core B codec overlays (player/ovl_abi.h) ------------------------------
- * The overlay id loaded at OVL_BASE right now (0 = none). Any resident OPEN
- * (MP3/FLAC/DSD use the same RAM) invalidates it. */
-static uint32_t s_ovl_loaded;
+ * The overlay id loaded at OVL_BASE right now (0 = none, s_ovl_loaded above).
+ * Any resident OPEN (MP3/FLAC/DSD use the same RAM) invalidates it. */
 
 /* MP3 decodes with the libmad overlay (mp3.bin) when the SD card has it: the
  * resident minimp3 is float and too slow on Core B (stutters). Set once the
@@ -478,7 +501,7 @@ int ipc_b_game_start(const char *rom)
 
     /* Power save stops Core B a few seconds after playback stops (field log:
      * "power: core B off", then the CLOSE below was never acknowledged). */
-    if (b_ensure_core() != 0)
+    if (b_ensure_core(1) != 0)
         return -1;
     if (b_wait_ack(cmd_start(IPC_C_CLOSE), 300UL) != 0)
         return -1;
@@ -536,7 +559,7 @@ int ipc_b_art_png(const char *path, uint32_t off, uint32_t len, uint16_t *dst)
         log_printf("art: paused stream closed for a PNG cover");
         (void)ipc_b_stop();
     }
-    if (b_ensure_core() != 0 || b_wait_ack(cmd_start(IPC_C_CLOSE), 300UL) != 0)
+    if (b_ensure_core(0) != 0 || b_wait_ack(cmd_start(IPC_C_CLOSE), 300UL) != 0)
         return -1;
     s_ovl_loaded = 0;                   /* png.bin takes the overlay RAM */
     s_preload_valid = 0;                /* and ends a warm start */
@@ -694,7 +717,7 @@ int ipc_b_preload(const ipc_b_track_t *track)
 {
     if (track == NULL || track->path == NULL || track->path[0] == '\0')
         return -1;
-    if (b_ensure_core() != 0)
+    if (b_ensure_core(0) != 0)
         return -1;
     if (s_preload_valid && s_preload_hash == path_hash32(track->path))
         return 0;
@@ -739,7 +762,7 @@ int ipc_b_start(const ipc_b_track_t *track, int fade_in)
         track->sample_rate <= 0)
         return -1;
     trk_end();                          /* before the counters reset */
-    if (b_ensure_core() != 0)
+    if (b_ensure_core(1) != 0)
         return -1;
 
     /* Consume the boot preload only if it describes this exact track and B

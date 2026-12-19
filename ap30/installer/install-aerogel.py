@@ -621,8 +621,8 @@ def sd_sources():
     build = os.path.join(REPO, "build", "ap30")
     if os.path.isfile(os.path.join(build, "aerogel.apx")):
         warn("No sd/ folder here: using this source tree's build/ap30 "
-             "(aerogel.apx, sort.ovl, codecs; FONT12.BIN only comes with a release).")
-        for name in ("aerogel.apx", "sort.ovl"):
+             "(aerogel.apx, sort.ovl, bbcore.bin, codecs; FONT12.BIN only comes with a release).")
+        for name in ("aerogel.apx", "sort.ovl", "bbcore.bin"):
             if os.path.isfile(os.path.join(build, name)):
                 out.append((os.path.join(build, name), name))
         for p in sorted(glob.glob(os.path.join(build, "codecs", "*.bin"))):

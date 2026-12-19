@@ -35,6 +35,7 @@ SD card
 │   ├── FONT12-OFL.txt    its license
 │   ├── aerogel.apx       Library, playlists, quick settings, games (from the release zip)
 │   ├── sort.ovl          A-Z order in Files, loaded when needed (from the release zip)
+│   ├── bbcore.bin        Core B's program, loaded to play (from the release zip)
 │   ├── codecs/           ALAC, AAC, Vorbis, Opus, MP3 decoders, Game Boy, PNG covers (from the release zip)
 │   │   ├── alac.bin  aac.bin  vorbis.bin  opus.bin  mp3.bin  gb.bin  png.bin
 │   │   └── LICENSES.txt
@@ -72,9 +73,9 @@ Limits:
 
 The easiest way is the installer: **3. Set up the SD card**. It checks
 that the file system is FAT32 or exFAT, copies everything in the release's
-`sd/.rechord` (`FONT12.BIN`, `aerogel.apx`, `codecs/`), and creates `Music/`,
+`sd/.rechord` (`FONT12.BIN`, `aerogel.apx`, `bbcore.bin`, `codecs/`), and creates `Music/`,
 `Playlists/` and `Games/`. The installer offers this right after installing
-or updating: `aerogel.apx` must come from the same release as the firmware.
+or updating: `aerogel.apx` and `bbcore.bin` must come from the same release as the firmware.
 
 By hand: copy the `sd/.rechord` folder from the release zip to the root of the
 card, so that the card has `\.rechord\FONT12.BIN` and
@@ -122,6 +123,7 @@ About 500×500 pixels is plenty, since the screen is 296×240.
 |---|---|
 | `FONT12.BIN` | The built-in 8×8 Latin font is used. CJK characters show as boxes |
 | `aerogel.apx` (or one from another release) | Library, playlists, Quick settings and games show "Needs the SD card files". Files, Now Playing and Settings work. Run the installer's **Set up the SD card** |
+| `bbcore.bin` (or one from another release) | Nothing plays: the first track shows "Needs the SD card files", then an error. Browsing and Settings work. Run the installer's **Set up the SD card** |
 | `sort.ovl` (or one from another release) | Files lists folders in card order, and a folder that is not in the library index yet plays only the chosen track. Run the installer's **Set up the SD card** |
 | `SORT.IDX` | Created again; each folder is sorted once more the next time it is opened |
 | `codecs/*.bin` | ALAC, AAC, Vorbis and Opus tracks show an error; MP3 falls back to the slower built-in decoder and may stutter. Other formats play normally. A damaged file is detected (CRC check) and not run |

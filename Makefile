@@ -266,9 +266,13 @@ $(CFW_BUILD_DIR)/objs/%.o: %.c
 	@$(MKDIR_P) $(dir $@)
 	$(CC) $(AP_CFLAGS) -c $< -o $@
 
-$(CFW_ELF): $(CFW_OBJS) $(AP_LDSCRIPT) $(BB_CORE_BLOB) $(AP_OVERLAY_LINK)
+# AP30: Core B's image is not linked in; build.sh turns bb_core.bin into
+# /.rechord/bbcore.bin for the SD card (drivers/core_b.c).
+BB_CORE_LINK := $(if $(filter ap30,$(BOARD)),,$(BB_CORE_BLOB))
+
+$(CFW_ELF): $(CFW_OBJS) $(AP_LDSCRIPT) $(BB_CORE_BIN) $(BB_CORE_LINK) $(AP_OVERLAY_LINK)
 	@$(MKDIR_P) $(dir $@)
-	$(CC) $(AP_LDFLAGS) $(CFW_OBJS) $(BB_CORE_BLOB) $(AP_OVERLAY_LINK) $(AP_LDLIBS) -o $@
+	$(CC) $(AP_LDFLAGS) $(CFW_OBJS) $(BB_CORE_LINK) $(AP_OVERLAY_LINK) $(AP_LDLIBS) -o $@
 
 # Product image: fw1 -> 5MB AP5M, no stock/ref reads. This is the default
 # `make` target and the only image to flash.

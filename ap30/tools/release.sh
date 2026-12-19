@@ -14,6 +14,8 @@
 #                                                 (Library, playlists, quick
 #                                                 settings, games); must match
 #                                                 aerogel_ap30.bin
+#     sd/.rechord/bbcore.bin                      Core B's program (decoding),
+#                                                 loaded at play; must match too
 #     sd/.rechord/codecs/*.bin                    ALAC/AAC/Vorbis/Opus/MP3 decoders, Game Boy, PNG covers
 #     README.txt  LICENSE.txt
 #
@@ -45,6 +47,7 @@ cp "$ROOT/ap30/sd/FONT12-OFL.txt" "$D/sd/.rechord/FONT12-OFL.txt"
 cp "$ROOT/ap30/sd/FONT12-HEBREW.txt" "$D/sd/.rechord/FONT12-HEBREW.txt"
 cp "$ROOT/build/ap30/aerogel.apx" "$D/sd/.rechord/aerogel.apx"
 cp "$ROOT/build/ap30/sort.ovl" "$D/sd/.rechord/sort.ovl"
+cp "$ROOT/build/ap30/bbcore.bin" "$D/sd/.rechord/bbcore.bin"
 for c in alac aac vorbis opus mp3 gb png; do
     cp "$ROOT/build/ap30/codecs/$c.bin" "$D/sd/.rechord/codecs/"
 done

@@ -10,8 +10,18 @@
 
 #include <stdint.h>
 
-/* 0 = Core B wrote BB_MAGIC ('BRDY'); -1 = timeout/too big. */
+/* 0 = Core B wrote BB_MAGIC ('BRDY'); -1 = timeout/too big; -2 = AP30:
+ * /.rechord/bbcore.bin missing or not from this build. */
 int ap_core_b_start(void);
+
+/* Power and clock the high domain only (step 1 of the start). */
+void ap_core_b_power(void);
+
+#ifdef BOARD_AP30
+/* CRC-32 (zlib.crc32) a nibble at a time: the Core B image check, and the
+ * check of every file apx_image_load() reads (aerogel.apx at each boot). */
+uint32_t bb_crc32(const uint8_t *p, uint32_t n);
+#endif
 
 /* Last value observed at shared[0] (diagnostics). */
 uint32_t ap_core_b_magic(void);

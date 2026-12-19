@@ -46,7 +46,8 @@ SD CARD
 microSD formatted FAT32 or exFAT (NTFS is not supported), one partition,
 at least 8 MB free for Aerogel's /.rechord folder.
 The installer copies sd\.rechord\ to the card: aerogel.apx (Library,
-playlists, quick settings, games), the decoders and the CJK font. They must
+playlists, quick settings, games), bbcore.bin and the decoders (playback)
+and the CJK font. They must
 come from the same release as the firmware, so every update copies them
 again.
 

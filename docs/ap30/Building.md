@@ -27,7 +27,9 @@ ap30/tools/build.sh
 
 The output is `build/ap30/aerogel_ap30.bin` plus a `.sha256` file. `build.sh`
 checks that the image fits the 0x38000-byte code window and starts with the
-expected vector table.
+expected vector table. Next to it: `aerogel.apx`, `sort.ovl` and `bbcore.bin`
+(Core B's program), which go to `/.rechord/` on the SD card and must come from
+the same build (their CRCs are patched into the image).
 
 It then builds the Core B decoder overlays, `build/ap30/codecs/alac.bin`,
 `aac.bin`, `vorbis.bin`, `opus.bin` and `mp3.bin` (`make ... codecs`), which go to
