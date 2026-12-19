@@ -13,6 +13,7 @@
 #include "os.h"
 #include "ogg_slim.h"
 
+#include <errno.h>
 #include <string.h>
 #ifdef OVL_HOST
 #include <stdio.h>
@@ -105,7 +106,17 @@ static void arena_release(int all)
 
 static size_t cb_read(void *p, size_t size, size_t nmemb, void *ds)
 {
-    long n = slim_read((slim_t *)ds, p, (long)(size * nmemb));
+    long n;
+
+    /* Tremor does not check its allocations: when the heap ran out under
+     * the page buffer, p is NULL, which on Core B is HIGHRAM0's alias (its
+     * own vector table and code). Report a read error instead (errno is
+     * what _get_data() checks); the open then fails cleanly. */
+    if (p == 0) {
+        errno = EIO;
+        return 0;
+    }
+    n = slim_read((slim_t *)ds, p, (long)(size * nmemb));
 
     return n > 0 ? (size_t)n / size : 0;
 }
@@ -138,7 +149,6 @@ static long cb_tell(void *ds)
 /* ---- codec_t -------------------------------------------------------------- */
 
 #define TMP_FRAMES 1024
-#define HEADROOM_BYTES (24u * 1024u)
 
 typedef struct
 {
@@ -210,10 +220,15 @@ static int vb_open(void *st, const char *path)
         vb_close(0);
         return CODEC_ERR_UNSUPPORTED;
     }
-    /* The first ov_read sets up synthesis (~20 KiB more); refuse here,
-     * cleanly, a stream whose codebooks leave too little (q9-q10 at 44.1k
-     * can), rather than run out mid-decode. */
-    if (ovl_heap_free_bytes() < HEADROOM_BYTES) {
+    /* The first ov_read sets up synthesis: per channel 3 x the long block
+     * size (work + mdct buffers), plus the decode-time alloca arena and
+     * small state, measured at 5.3 KiB with up to 1.1 KiB of variation
+     * (17,632 B for stereo with 2048-sample blocks). Refuse here, cleanly, a
+     * stream whose codebooks leave too little (libvorbis q9-q10 at 44.1 /
+     * 48 kHz stereo), rather than run out mid-decode. */
+    if (ovl_heap_free_bytes() <
+        (3u * (unsigned)vi->channels + 1u) *
+        (unsigned)vorbis_info_blocksize(vi, 1) + 6144u) {
         vb_close(0);
         return CODEC_ERR_UNSUPPORTED;
     }
