@@ -1133,6 +1133,20 @@ static void short_entry(uint8_t *e, const char *base, const char *ext,
     put_le32(e + 28, size);
 }
 
+/* 1 when a live short entry of `dir` already has these 11 name bytes (or
+ * the directory could not be read to the end: then nothing is "free"). */
+static int sfn_taken(const vol_t *v, const ent_t *dir, const uint8_t *n11)
+{
+    cur_t d;
+    const uint8_t *p;
+
+    cur_init(&d, v, dir);
+    while ((p = cur_next(&d)) != NULL && p[0] != 0x00)
+        if (p[0] != 0xE5 && p[11] != 0x0F && memcmp(p, n11, 11) == 0)
+            return 1;
+    return p == NULL && fs_target_dir_end == 'R';
+}
+
 /* The 8.3 dot: the reader's inverse. Names that fit 8.3 (base <= 8, ext <= 3,
  * safe characters) are stored as a short entry with the NT lower-case flags,
  * so the displayed name keeps its exact case; anything else gets a long-name
@@ -1141,7 +1155,8 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
                       int is_dir, uint32_t clus, uint32_t size)
 {
     static const uint8_t k_lfn_off[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
-    uint8_t sh[32], lfn[32];
+    uint32_t sec[128];
+    uint8_t *sh, *lfn;
     char base[9], ext[4];
     const char *dot = NULL;
     size_t nlen = strlen(name), blen, elen, units, i;
@@ -1165,9 +1180,8 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
               (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '$' ||
               ch == '~' || ch == '#' || ch == '%' || ch == '&' || ch == '\'' ||
               ch == '(' || ch == ')' || ch == '@' || ch == '^' || ch == '!' ||
-              ch == '+' || ch == ';' || ch == '=' || ch == '[' || ch == ']' ||
-              ch == '{' || ch == '}' || ch == ',' || ch == '`'))
-            fits = 0;
+              ch == '{' || ch == '}' || ch == '`'))
+            fits = 0;                    /* + , ; = [ ] and space: long only */
     }
     blen = dot ? (size_t)(dot - name) : nlen;
     elen = dot ? nlen - blen - 1u : 0u;
@@ -1192,25 +1206,45 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
         ext[elen] = '\0';
         need = 1u;
     } else {
-        /* Short name: strip dots, uppercase, first 8 chars, "~1". */
-        size_t k = 0;
+        /* Short name: up to 6 characters of the long name (no dots,
+         * uppercase, anything but A-Z 0-9 - as '_'), then "~1".."~4" or,
+         * from the 5th try, 4 hex digits of a hash of the long name in
+         * characters 3..6 + "~1".."~5": the first that no short entry of
+         * the directory has. One short name twice is a corrupt directory:
+         * fsck renames one and its long name is lost with the checksum
+         * (game saves and checkpoints of a ROM, "Playlist 1" / "2"). */
+        uint8_t sn[11];
+        unsigned t, h = 0;
+        size_t k;
 
-        for (i = 0; i < nlen && k < 6u; i++) {
-            char ch = name[i];
+        for (i = 0; i < nlen; i++)
+            h = h * 31u + (unsigned char)name[i];
+        for (t = 1u;; t++) {
+            k = 0;
+            if (t > 9u)
+                return FS_ERR_UNSUPPORTED;   /* every candidate taken */
+            for (i = 0; i < nlen && k < 6u; i++) {
+                char ch = name[i];
 
-            if (ch == '.')
-                continue;
-            if (ch >= 'a' && ch <= 'z')
-                ch = (char)(ch - 32);
-            base[k++] = ch;
+                if (ch == '.')
+                    continue;
+                if (ch >= 'a' && ch <= 'z')
+                    ch = (char)(ch - 32);
+                else if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+                           ch == '-'))
+                    ch = '_';
+                if (t > 4u && k >= 2u)
+                    ch = "0123456789ABCDEF"[(h >> (4u * (k - 2u))) & 15u];
+                base[k++] = ch;
+            }
+            base[k++] = '~';
+            base[k++] = (char)('0' + (t > 4u ? t - 4u : t));
+            memset(sn, ' ', 11);
+            memcpy(sn, base, k);
+            if (!sfn_taken(v, dir, sn))
+                break;
         }
-        if (k == 0u)
-            base[k++] = 'N';
-        base[k++] = '~';
-        base[k++] = '1';
         base[k] = '\0';
-        if (blen > 8u)
-            blen = 8u;
         ext[0] = '\0';
         elen = 0u;
         units = (nlen + 12u) / 13u;
@@ -1223,6 +1257,13 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
     if (r != FS_OK)
         return r;
 
+    /* The whole set is in the sector at lba (dir_slots() keeps it in one):
+     * built in a copy of that sector and written ONCE, so an interruption
+     * leaves no part of a set (fsck: "Orphaned long file name part", "A new
+     * long file name starts within an old one", not fixed automatically). */
+    if (v->rd(v->base + lba, 1u, sec) != 0)
+        return FS_ERR_IO;
+    sh = (uint8_t *)sec + off + (need - 1u) * 32u;  /* the short entry, last */
     if (need_lfn) {
         /* The long-name checksum is computed over the short entry's 11 NAME
          * bytes, truncated to 8 bits at every step (a wider accumulator gives
@@ -1237,6 +1278,7 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
             unsigned ord = (unsigned)(units - i);
             unsigned k;
 
+            lfn = (uint8_t *)sec + off + (uint32_t)i * 32u;
             memset(lfn, 0xFF, 32);
             memset(u, 0xFFFF, sizeof u);
             for (k = 0; k < 13u; k++) {
@@ -1259,16 +1301,13 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
                 lfn[k_lfn_off[k]] = (uint8_t)u[k];
                 lfn[k_lfn_off[k] + 1] = (uint8_t)(u[k] >> 8);
             }
-            r = slot_write(v, lba, off + (uint32_t)i * 32u, lfn);
-            if (r != FS_OK)
-                return r;
         }
-        return slot_write(v, lba, off + (uint32_t)units * 32u, sh);
+        return sec_write(v, lba, sec);
     }
 
     short_entry(sh, base, ext, (uint8_t)(is_dir ? 0x10u : 0u),
                 lower_base, lower_ext, clus, size);
-    return slot_write(v, lba, off, sh);
+    return sec_write(v, lba, sec);
 }
 
 /* Find `name` in `dir` (case-insensitive, as the reader sees it). Returns 1
