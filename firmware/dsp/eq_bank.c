@@ -171,17 +171,30 @@ static double curve_response(const eq_bank_impl_t *s, double *mean_amp)
  * scale with zero slope. Keeps a boosted peak from clipping harshly. */
 static int32_t soft_knee(int32_t v)
 {
-    const int64_t T = 1717986918LL;           /* 0.8 FS            */
-    const int64_t F = 2147483647LL;
-    const int64_t R = F - T;
-    int64_t a = v < 0 ? -(int64_t)v : (int64_t)v;
-    int64_t e, y;
+    const uint32_t T = 1717986918u;           /* 0.8 FS            */
+    const uint32_t R = 2147483647u - T;
+    const uint32_t D = 4u * R;
+    uint32_t a = v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
+    uint32_t e, q;
+    uint64_t x, r;
 
     if (a <= T)
         return v;
     e = a - T;
-    y = (e >= 2 * R) ? F : T + e - (e * e) / (4 * R);
-    return (int32_t)(v < 0 ? -y : y);
+    if (e >= 2u * R) {
+        a = 2147483647u;
+    } else {
+        /* e*e / D without a 64-bit division (a libgcc call per clipped
+         * sample on Core B): (e*e >> 30) * floor(2^62 / D) >> 32 is at most
+         * 2 below the quotient, the loop corrects it. Same result as the
+         * division for every input (host check over all of them). */
+        x = (uint64_t)e * e;
+        q = (uint32_t)(((x >> 30) * 2684354563u) >> 32);
+        for (r = x - (uint64_t)q * D; r >= D; r -= D)
+            q++;
+        a = T + e - q;
+    }
+    return (int32_t)(v < 0 ? 0u - a : a);
 }
 
 int eq_bank_init(eq_bank_state_t *st, int sample_rate)
