@@ -64,11 +64,12 @@ Left / Right (or A) changes it. The clock starts the moment you change a
 field (seconds at 0). The same screen turns the top bar clock on or off and
 switches the scrobble log on.
 
-The AP30 has no battery-backed clock, so Aerogel counts the time in
-software. It keeps counting while the screen is off and while the player is
-"off" with a cable in. Switching off on battery stores the time, and the
-next start carries on from it: after a real power-off the clock is behind
-by however long the player was off, until you set it again or sync it.
+The AP30 has a clock chip with its own crystal (an AT85163S, the same chip
+the stock firmware uses). Aerogel reads it at start and when USB storage
+ends, and setting the clock (here or from a PC) also sets the chip, so the
+time should survive a power-off. If the chip has lost the time (it reports that
+itself), or no time was ever set, the next start carries on from the time
+stored when the player was switched off, until you set it again or sync it.
 
 **Sync from a PC:** write the current Unix time (seconds, local time) as
 plain text into `/.rechord/clock.txt` on the card, for example `1798000000`.
@@ -81,8 +82,9 @@ writes (`#TZ/UNKNOWN`; tab-separated artist, album, title, track number,
 length, `L` or `S`, start time). `L` means at least half the track or
 4 minutes played, `S` means skipped. Tracks without artist and title tags
 are left out. A scrobbler tool for Rockbox logs can submit the file and
-then delete or empty it. Set the clock first: without it the start time
-is written as `0`.
+then delete or empty it. Set the clock first: tracks are only logged while
+the time is known (read from the clock chip, set, or synced), so a missing or
+stale time is never written into the log.
 
 ## Quick settings (Start)
 

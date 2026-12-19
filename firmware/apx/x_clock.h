@@ -2,12 +2,14 @@
  * x_clock.h -- software clock and the scrobble log (aerogel.apx; see
  * startup/apx.h).
  *
- * The AP30 has no battery-backed real-time clock, so the time is kept in
- * software: set by hand (Settings > System > Date & time) or by a PC helper
- * that writes the Unix time into /.rechord/clock.txt, and counted forward
- * with the millisecond tick. Powering off stores the last time; the next
- * boot continues from it, so after a power-off the clock is behind by however
- * long the player was off until it is set or synced again.
+ * The time is counted in software with the millisecond tick, like the stock
+ * firmware does, and taken from the AP30's clock chip (drivers/rtc_ap30.h)
+ * at start and when USB storage ends, if the chip's time is valid. Setting
+ * it by hand (Settings > System > Date & time) or by a PC helper that writes
+ * the Unix time into /.rechord/clock.txt also writes the chip. Powering off
+ * stores the last time in clock.txt; when the chip has no valid time the
+ * next boot continues from it, but such a time is not used for the
+ * scrobble log.
  *
  * The scrobble log is /.scrobbler.log in the Audioscrobbler 1.1 format that
  * Rockbox writes (one tab-separated line per played track; L = listened to

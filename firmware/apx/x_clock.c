@@ -6,7 +6,9 @@
 #include <string.h>
 
 #include "x_clock.h"
+#include "rtc_ap30.h"
 #include "services/fs.h"
+#include "services/log.h"
 #include "player/player.h"
 #include "ui/screens/screens.h"
 
@@ -14,47 +16,30 @@
 #define SCROB_PATH "/Internal/.scrobbler.log"
 #define SCROB_HEAD "#AUDIOSCROBBLER/1.1\n#TZ/UNKNOWN\n#CLIENT/Aerogel\n"
 #define T_MIN      1704067200u          /* 2024-01-01: anything older is not a time */
+/* The chip's time counts only from 2026-12-01 on: before that it holds its
+ * own reset value (2000) or the stock firmware's default, which the stock
+ * firmware writes after the chip lost its time (2026-08-19 09:00). */
+#define T_RTC_MIN  1796083200u
 
 static uint32_t s_base;                 /* Unix seconds at s_base_ms; 0 = not set */
 static unsigned s_base_ms, s_poll_ms;
 static uint32_t s_min;                  /* minute last drawn */
-static unsigned char s_synced;          /* clock.txt read since the last mount */
+static unsigned char s_synced;          /* 0: read the RTC and clock.txt, 1: clock.txt, 2: done */
+static unsigned char s_trust;           /* time from the RTC, a set or a sync (not "saved") */
 
-/* ---- calendar (proleptic Gregorian, days since 1970-01-01) ------------- */
+/* The calendar (rtc_days_from_civil, rtc_civil) is in drivers/rtc_ap30.c:
+ * resident, so that aerogel.apx keeps room for PNG covers next to the RTC. */
 
-static uint32_t days_from_civil(int y, int m, int d)
-{
-    unsigned yoe, doy;
-
-    y -= m <= 2;
-    yoe = (unsigned)(y - 2000);         /* era 2000..2399 */
-    doy = (153u * (unsigned)(m > 2 ? m - 3 : m + 9) + 2u) / 5u + (unsigned)d - 1u;
-    return 11017u + yoe * 365u + yoe / 4u - yoe / 100u + doy;
-}
-
-/* f: year, month, day, hour, minute. */
-static void civil(uint32_t t, int *f)
-{
-    unsigned z = t / 86400u - 11017u;  /* days since 2000-03-01 */
-    unsigned yoe = (z - z / 1460u + z / 36524u) / 365u;
-    unsigned doy = z - (365u * yoe + yoe / 4u - yoe / 100u);
-    unsigned mp = (5u * doy + 2u) / 153u;
-
-    f[2] = (int)(doy - (153u * mp + 2u) / 5u + 1u);
-    f[1] = (int)(mp < 10u ? mp + 3u : mp - 9u);
-    f[0] = (int)(2000u + yoe) + (f[1] <= 2);
-    f[3] = (int)(t % 86400u / 3600u);
-    f[4] = (int)(t % 3600u / 60u);
-}
-
+/* 0 while the time is unset or only carried on from the last power-off. */
 static uint32_t clock_now(void)
 {
-    return s_base;
+    return s_trust ? s_base : 0u;
 }
 
-static void clock_set(uint32_t t)
+static void clock_set(uint32_t t, int trust)
 {
     s_base = t >= T_MIN ? t : 0u;
+    s_trust = (unsigned char)(trust && s_base);
     s_base_ms = s_poll_ms;
 }
 
@@ -79,9 +64,51 @@ static void clock_store(void)
         (void)fs_store_file(CLOCK_PATH, b, (uint32_t)n);
 }
 
+/* ---- the clock chip (drivers/rtc_ap30.h) ------------------------------- */
+
+/* Start and end of USB storage: take the chip's time when it is valid,
+ * otherwise keep the time we have. Logged: 0 taken, -1 no answer, 1 not
+ * valid, 2 VL set (the chip lost its supply). */
+static void rtc_load(void)
+{
+    int f[7];
+    uint32_t t;
+    int rc = rtc_ap30_get(f);
+
+    if (rc == 0) {
+        t = rtc_days_from_civil(f[0], f[1], f[2]) * 86400u +
+            (uint32_t)(f[3] * 3600 + f[4] * 60 + f[5]);
+        if (t < T_RTC_MIN)
+            rc = 1;
+        else
+            clock_set(t, 1);
+    }
+    log_printf("clock: rtc %d %lu", rc, (unsigned long)s_base);
+}
+
+/* Set by hand or synced: trusted, kept in clock.txt and in the chip. A
+ * value that is not a time (clock.txt still holding its "0" template) does
+ * not clear the clock. */
+static void clock_set_user(uint32_t t)
+{
+    int f[7];
+
+    if (t < T_MIN)
+        return;
+    clock_set(t, 1);
+    clock_store();
+    rtc_civil(t, f);
+    f[5] = (int)(t % 60u);
+    f[6] = (int)((t / 86400u + 4u) % 7u);  /* weekday, 0 = Sunday */
+    if (rtc_ap30_set(f) != 0)
+        log_printf("clock: rtc write failed");
+}
+
 /* clock.txt: "<unix seconds>" from a helper (taken, then marked "saved" so
  * it is not taken again), or "<unix seconds> saved" from our last power-off
- * (taken only when the clock is not running yet). */
+ * (taken only when the clock is not running yet, or when the RTC is more
+ * than a minute behind it: the chip lost its time, or the stock firmware
+ * reset it to its default). */
 static int clock_read_file(void)        /* 0 = done, -1 = try again */
 {
     char b[32];
@@ -97,12 +124,10 @@ static int clock_read_file(void)        /* 0 = done, -1 = try again */
         t = t * 10u + (uint32_t)(*c++ - '0');
     while (*c == ' ')
         c++;
-    if (*c != 's') {                    /* no " saved": a helper wrote it */
-        clock_set((uint32_t)t);
-        clock_store();
-    } else if (s_base == 0u) {
-        clock_set((uint32_t)t);
-    }
+    if (*c != 's')                      /* no " saved": a helper wrote it */
+        clock_set_user((uint32_t)t);
+    else if (s_base + 60u < t)          /* carry on from the power-off, */
+        clock_set((uint32_t)t, 0);      /* but not for the scrobble log */
     return 0;
 }
 
@@ -112,7 +137,7 @@ int x_clock_hhmm(char *out)
 
     if (s_base == 0u)
         return 0;
-    civil(s_base, f);
+    rtc_civil(s_base, f);
     return snprintf(out, 6, "%02d:%02d", f[3], f[4]);
 }
 
@@ -140,6 +165,8 @@ static void scrob_write(void)
 
     if (s_sc.artist[0] == '\0' || s_sc.title[0] == '\0')
         return;                         /* untagged: scrobblers reject it */
+    if (s_sc.start == 0u)
+        return;                         /* no trusted start time */
     if (s_sc.trk > 0)
         snprintf(trk, sizeof trk, "%d", s_sc.trk);
     n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%ld\t%c\t%lu\t\n",
@@ -206,8 +233,11 @@ void x_clock_tick(unsigned now_ms)
             ui_invalidate_all();
         }
     }
-    if (!s_synced && d)
-        s_synced = clock_read_file() == 0;
+    if (s_synced < 2u && d) {
+        if (!s_synced)
+            rtc_load();
+        s_synced = clock_read_file() == 0 ? 2u : 1u;
+    }
 }
 
 void x_clock_resync(void)
@@ -252,7 +282,7 @@ static const char *v_scr(void)
 static void dt_enter(void)
 {
     if (s_base)
-        civil(s_base, s_f);
+        rtc_civil(s_base, s_f);
     else {
         s_f[0] = 2026; s_f[1] = 1; s_f[2] = 1; s_f[3] = 12; s_f[4] = 0;
     }
@@ -299,14 +329,13 @@ static void dt_step(int d)
         else if (s_f[i] > hi[i])
             s_f[i] = lo[i];
     }
-    mdays = (int)(days_from_civil(s_f[1] == 12 ? s_f[0] + 1 : s_f[0],
+    mdays = (int)(rtc_days_from_civil(s_f[1] == 12 ? s_f[0] + 1 : s_f[0],
                                   s_f[1] == 12 ? 1 : s_f[1] + 1, 1) -
-                  days_from_civil(s_f[0], s_f[1], 1));
+                  rtc_days_from_civil(s_f[0], s_f[1], 1));
     if (s_f[2] > mdays)
         s_f[2] = i == 2 && d > 0 ? 1 : mdays;
-    clock_set(days_from_civil(s_f[0], s_f[1], s_f[2]) * 86400u +
-              (uint32_t)(s_f[3] * 3600 + s_f[4] * 60));
-    clock_store();
+    clock_set_user(rtc_days_from_civil(s_f[0], s_f[1], s_f[2]) * 86400u +
+                   (uint32_t)(s_f[3] * 3600 + s_f[4] * 60));
 }
 
 static void dt_event(const input_event_t *ev)

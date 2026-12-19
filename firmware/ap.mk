@@ -136,7 +136,7 @@ AP_DRIVER_SRCS := \
   firmware/drivers/core_b.c \
   firmware/drivers/bt_hw.c \
   firmware/drivers/jack.c \
-  $(if $(filter ap30,$(BOARD)),firmware/drivers/wheel_ap30.c) \
+  $(if $(filter ap30,$(BOARD)),firmware/drivers/wheel_ap30.c firmware/drivers/rtc_ap30.c) \
   firmware/drivers/cru_pll.c \
   firmware/drivers/rknano_i2s.c \
   firmware/drivers/battery.c

@@ -93,9 +93,8 @@ What this means going forward:
     but making the feature depend on the SD card files;
   - code that runs only now and then can load from the card when needed, the
     way sorting in Files does.
-- **Things that do not fit now:** a battery-backed clock (no such hardware),
-  native DSD / DoP and rates above 192 kHz (the I2S path stops there), and
-  Bluetooth codecs other than SBC.
+- **Things that do not fit now:** native DSD / DoP and rates above 192 kHz
+  (the I2S path stops there), and Bluetooth codecs other than SBC.
 
 Feature requests are still welcome as
 [issues](https://github.com/mime-r/aerogel/issues): small ones may fit, and
@@ -140,9 +139,10 @@ big ones are noted for when memory is freed.
   faster with a card reader. USB DAC mode runs at high speed.
 - **Faint background hiss** is audible on sensitive IEMs. A fix is in
   testing.
-- **No battery-backed clock.** The time survives the screen turning off and
-  "off" with a cable in, but after a real power-off it carries on from when
-  the player was switched off. Set it again or sync it from a PC.
+- **Clock after a real power-off.** Aerogel reads the AP30's clock chip at
+  start. If the chip has lost the time, the clock carries on from when the
+  player was switched off (and the scrobble log skips tracks) until you set
+  it again or sync it from a PC.
 - **Installer for Windows and macOS.** On Linux you can install by hand; see
   [Building](docs/ap30/Building.md). The Mac installer needs a one-time build
   of the USB tool, see [Installation → macOS](docs/ap30/Installation.md#macos).
