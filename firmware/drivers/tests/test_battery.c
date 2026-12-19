@@ -85,9 +85,24 @@ int main(void)
     CHECK(battery_percent() == battery_pct_from_mv(4130));
     battery_feed_mv(-1, 0);
 
+    /* Low battery: 3 polls in a row under 3450 mV, never on the cable. */
+    CHECK(!battery_feed_mv(3500, 0));
+    CHECK(!battery_feed_mv(3100, 0));                /* one outlier          */
+    CHECK(!battery_feed_mv(3500, 0));
+    CHECK(!battery_feed_mv(3500, 0));                /* smoothed tail: no    */
+    CHECK(!battery_feed_mv(3440, 0));
+    CHECK(!battery_feed_mv(3440, 0));
+    CHECK(battery_feed_mv(3440, 0));                 /* third in a row       */
+    CHECK(!battery_feed_mv(3440 + 40, 1));           /* cable in             */
+    CHECK(!battery_feed_mv(-1, 0));                  /* unknown              */
+    CHECK(battery_feed_mv(3250, 0));                 /* power-on, flat cell  */
+    battery_feed_mv(-1, 0);
+    CHECK(!battery_feed_mv(3250 + 40, 1));           /* ... but on the cable */
+    battery_feed_mv(-1, 0);
+
     /* Sim backend: channel 0 is unavailable -> the gauge stays unknown and the
      * UI renders a placeholder instead of a fake level. */
-    battery_poll();
+    CHECK(battery_poll() == 0);
     CHECK(battery_mv() == -1);
     CHECK(battery_level() == -1);
     CHECK(battery_percent() == -1);

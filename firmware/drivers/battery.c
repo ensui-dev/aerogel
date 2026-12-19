@@ -19,11 +19,25 @@
 
 #define BATT_CHARGE_OFFSET_MV 40   /* cell reads this much high on the cable */
 
-static int s_mv = -1;          /* last raw reading                          */
-static int s_avg = -1;         /* smoothed, charge-compensated millivolts   */
-static int s_level = -1;
-static int s_pct = -1;
-static int s_charging;
+/* Low battery: the player switches itself off while it can still write the
+ * card. Same limits as the stock firmware: every poll under 3450 mV for 3
+ * polls in a row (30-45 s; one low poll under load does not count, and the
+ * smoothed value is not used because one outlier keeps it low for several
+ * polls), or the smoothed value under 3300 mV (at power-on: the first poll).
+ * Never on the cable. */
+#define BATT_OFF_MV       3450
+#define BATT_OFF_NOW_MV   3300
+#define BATT_OFF_POLLS    3
+
+/* One block: every function reaches all of it through one address. */
+static struct {
+    int mv;                    /* last raw reading                          */
+    int avg;                   /* smoothed, charge-compensated millivolts   */
+    int level;
+    int pct;
+    int charging;
+    int low;                   /* polls in a row under BATT_OFF_MV          */
+} s_b = { -1, -1, -1, -1, 0, 0 };
 
 int battery_level_from_mv(int mv)
 {
@@ -76,23 +90,28 @@ int battery_pct_from_mv(int mv)
 
 void battery_set_charging(int on)
 {
-    s_charging = on ? 1 : 0;
+    s_b.charging = on ? 1 : 0;
 }
 
-void battery_feed_mv(int mv, int charging)
+int battery_feed_mv(int mv, int charging)
 {
     int eff;
 
     if (mv < 0) {
-        s_mv = s_avg = s_level = s_pct = -1;
-        return;
+        s_b.mv = s_b.avg = s_b.level = s_b.pct = -1;
+        return 0;
     }
     eff = mv - (charging ? BATT_CHARGE_OFFSET_MV : 0);
     /* 3/4 old + 1/4 new: ~1 min time constant at the 15 s poll. */
-    s_avg = (s_avg < 0) ? eff : (s_avg * 3 + eff + 2) / 4;
-    s_mv = mv;
-    s_level = battery_level_from_mv(s_avg);
-    s_pct = battery_pct_from_mv(s_avg);
+    s_b.avg = (s_b.avg < 0) ? eff : (s_b.avg * 3 + eff + 2) / 4;
+    s_b.mv = mv;
+    s_b.level = battery_level_from_mv(s_b.avg);
+    s_b.pct = battery_pct_from_mv(s_b.avg);
+    if (charging || eff >= BATT_OFF_MV) {
+        s_b.low = 0;
+        return 0;
+    }
+    return ++s_b.low >= BATT_OFF_POLLS || s_b.avg < BATT_OFF_NOW_MV;
 }
 
 /* One conversion -> millivolts, mirroring RealBattValue(). */
@@ -108,7 +127,7 @@ static int read_mv_once(void)
 /* Eight conversions, sorted; the mean of the middle four. Single readings
  * swing by 300+ mV under load (field log: 4041 then 4392 mV 15 s apart off
  * the cable), and a plain mean let one outlier move the level. */
-void battery_poll(void)
+int battery_poll(void)
 {
     int v[8];
     int n = 0;
@@ -128,11 +147,10 @@ void battery_poll(void)
             v[j - 1] = t;
         }
     if (n == 8)
-        battery_feed_mv((v[2] + v[3] + v[4] + v[5]) / 4, s_charging);
-    else
-        battery_feed_mv(n == 0 ? -1 : v[n / 2], s_charging);
+        return battery_feed_mv((v[2] + v[3] + v[4] + v[5]) / 4, s_b.charging);
+    return battery_feed_mv(n == 0 ? -1 : v[n / 2], s_b.charging);
 }
 
-int battery_mv(void)      { return s_mv; }
-int battery_level(void)   { return s_level; }
-int battery_percent(void) { return s_pct; }
+int battery_mv(void)      { return s_b.mv; }
+int battery_level(void)   { return s_b.level; }
+int battery_percent(void) { return s_b.pct; }

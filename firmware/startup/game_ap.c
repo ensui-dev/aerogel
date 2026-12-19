@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "drivers/battery.h"
 #include "drivers/display.h"
 #include "drivers/font.h"
 #include "drivers/font12.h"
@@ -181,16 +182,38 @@ static void message(const char *l1, const char *l2)
     display_flush_rows(0, DISPLAY_H - 1);
 }
 
+static int batt_low(int cable);
+
+/* Any key, or a low cell: these screens lead out of the game, and the menu
+ * loop's next battery poll then switches off. */
 static void wait_any_key(void)
 {
     wait_keys_up();
-    while (!keys_power() && keys_adc() >= ADC_IDLE_AT)
+    while (!keys_power() && keys_adc() >= ADC_IDLE_AT &&
+           !batt_low(usb_cable()))
         panel_io_delay_ms(5);
     wait_keys_up();
 }
 
+/* The menu loop's 15 s battery poll, which does not run during a game (the
+ * play loop and the menus below). Once low it stays low: the game saves and
+ * leaves, and the menu loop's next poll switches off. */
+static struct { unsigned long ms; int low; } s_batt;
+
+static int batt_low(int cable)
+{
+    unsigned long now = log_now_ms();
+
+    if (!s_batt.low && now - s_batt.ms >= 15000UL) {
+        s_batt.ms = now;
+        battery_set_charging(cable);
+        s_batt.low = battery_poll();
+    }
+    return s_batt.low;
+}
+
 /* A list menu: Up/Down move, A returns the index, Select returns
- * MENU_DEL | index, B or Power returns -1. */
+ * MENU_DEL | index, B or Power returns -1 (also on a low battery). */
 static int menu(const char *title, const char *sub, const char *const *item,
                 int n, const char *hint)
 {
@@ -221,7 +244,7 @@ static int menu(const char *title, const char *sub, const char *const *item,
         }
         bfs_poll();
         panel_io_delay_ms(10);
-        if (keys_power()) {
+        if (keys_power() || batt_low(usb_cable())) {
             wait_keys_up();
             return -1;
         }
@@ -583,6 +606,7 @@ void game_run(const char *rom)
 
     (void)player_stop();
     s_rom = rom;
+    s_batt.low = 0;
     message("Starting game...", 0);
     log_printf("game: start %s", rom);
     rc = ipc_b_game_start(rom);
@@ -691,6 +715,14 @@ void game_run(const char *rom)
                     break;
                 }
             }
+            /* Low cell (here or in a pause menu): save as for USB and
+             * leave; the menu loop's next poll then switches off. */
+            if (batt_low(cable)) {
+                hold(c);
+                message("Battery low", "Saving checkpoint...");
+                end = END_SAVE;
+                break;
+            }
             if (!keys_power())
                 goto frame;
             panel_io_delay_ms(60);
@@ -726,6 +758,14 @@ void game_run(const char *rom)
                     c->reset = 1u;
                     log_printf("game: restart");
                 }
+            }
+            if (s_batt.low) {
+                /* A menu left on the low cell: save from the held state
+                 * instead of resuming (a frame started now can outlast the
+                 * stop wait, and then no checkpoint is written). */
+                message("Battery low", "Saving checkpoint...");
+                end = END_SAVE;
+                break;
             }
             keys_reset();
             display_clear(COL_BG);

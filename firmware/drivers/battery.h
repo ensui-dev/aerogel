@@ -30,11 +30,15 @@ int battery_pct_from_mv(int mv);
 void battery_set_charging(int on);
 
 /* One measurement step (what battery_poll does after reading the ADC): apply
- * the charge offset, smooth, and update the cached values. Exposed for tests. */
-void battery_feed_mv(int mv, int charging);
+ * the charge offset, smooth, and update the cached values. Returns what
+ * battery_poll returns. Exposed for tests. */
+int battery_feed_mv(int mv, int charging);
 
-/* Read the gauge now (8-sample average) and cache it. */
-void battery_poll(void);
+/* Read the gauge now (8-sample average) and cache it. Returns 1 when the
+ * cell is too low to keep running, off the cable only: under 3450 mV for 3
+ * polls in a row, or under 3300 mV (e.g. the first poll at power-on). The
+ * caller then switches off cleanly. */
+int battery_poll(void);
 
 /* Cached values: -1 while unavailable. */
 int battery_mv(void);

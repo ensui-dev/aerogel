@@ -2623,7 +2623,10 @@ void ap_ui_loop(void)
     fs_pump = ui_audio_pump;        /* ... and through UI-side SD work */
 #endif
     battery_set_charging(usb_cable());
-    battery_poll();      /* BRNOMT-83: seed the gauge before the first draw */
+    /* BRNOMT-83: seed the gauge before the first draw. A flat cell at
+     * power-on: do not start. */
+    if (battery_poll())
+        power_off("battery low", 0);
     /* Bluetooth: restore the user's choice + remembered devices. The module
      * stays off unless the user enabled it. */
     extras_init();
@@ -3037,10 +3040,10 @@ void ap_ui_loop(void)
         /* Battery gauge (BRNOMT-83): one slow poll (the SARADC is shared with
          * the keys); repaint the title row only when the step changed. */
         if ((unsigned)(now - s_batt_ms) >= 15000u) {
-            int before = battery_percent();
+            int before = battery_percent(), low;
 
             battery_set_charging(usb_cable());
-            battery_poll();
+            low = battery_poll();
             s_batt_ms = now;
             {
                 /* Evidence for the gauge: log the raw millivolts when they
@@ -3059,6 +3062,9 @@ void ap_ui_loop(void)
                     logged_ms = now;
                 }
             }
+            /* Save and switch off before the cell cuts out. */
+            if (low)
+                power_off("battery low", 1);
             if (battery_percent() != before && !s_screen_off)
                 ui_invalidate(0, 0, DISPLAY_W - 1, 16);
         }
