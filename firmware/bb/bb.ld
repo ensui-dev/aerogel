@@ -65,3 +65,7 @@ SECTIONS
 /* Stack grows down from the top of the B data region (HIFIACC is at
  * 0x01060000). */
 __bb_stack_top = ORIGIN(BB_RAM) + LENGTH(BB_RAM);
+
+/* The AP unpacks this image with its LZMA state in the top 6 KiB of the
+ * stack while the core is held in reset (drivers/core_b.c LZ_STATE). */
+ASSERT(_bb_bss_end <= __bb_stack_top - 0x1800, "B .bss reaches the AP's unpack state (core_b.c LZ_STATE)")

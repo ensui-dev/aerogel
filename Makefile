@@ -98,15 +98,16 @@ $(BB_CORE_ELF): $(BB_CORE_SRCS) firmware/player/ipc_shared.h firmware/bb/bb.ld
 $(BB_CORE_BIN): $(BB_CORE_ELF)
 	$(OBJCOPY) -O binary $< $@
 
-# The AP keeps the image as one LZ4 block and unpacks it into HIGHRAM0 at
-# every start (drivers/core_b.c): 75.8 KB -> 58.8 KB of flashed code.
-$(BB_CORE_DIR)/bb_core.lz4: $(BB_CORE_BIN) ap30/tools/lz4pack.py
-	$(PYTHON) ap30/tools/lz4pack.py $< $@
+# The AP keeps the image LZMA-packed and unpacks it into HIGHRAM0 at the
+# first start (drivers/core_b.c; later starts check its CRC): 75.8 KB ->
+# 42.0 KB of flashed code.
+$(BB_CORE_DIR)/bb_core.lzma: $(BB_CORE_BIN) ap30/tools/lzmapack.py
+	$(PYTHON) ap30/tools/lzmapack.py $< $@
 
-$(BB_CORE_BLOB): $(BB_CORE_DIR)/bb_core.lz4
+$(BB_CORE_BLOB): $(BB_CORE_DIR)/bb_core.lzma
 	cd $(BB_CORE_DIR) && $(OBJCOPY) -I binary -O elf32-littlearm -B arm \
 	    --rename-section .data=.rodata,alloc,load,readonly,data,contents \
-	    bb_core.lz4 bb_core_blob.o
+	    bb_core.lzma bb_core_blob.o
 
 # ---- Core B codec overlays (Aerogel; firmware/player/ovl_abi.h) ------------
 # Each decoder that does not fit Core B's 80 KiB resident image is linked on
