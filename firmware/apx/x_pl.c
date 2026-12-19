@@ -31,6 +31,7 @@
 #define PL_LINE   256
 #define PL_BYTES  65536u                /* new playlists are pre-sized */
 #define PL_TMP    "/Internal/.rechord/pl.tmp"
+#define PL_REDO   "/Internal/.rechord/pl.redo"  /* non-empty: copy PL_TMP there */
 #define PL_LISTS  24
 #define PL_MARK   16                    /* an offset kept every 16 entries */
 #define PL_MARKS  (PLAYLIST_MAX / PL_MARK)
@@ -391,20 +392,51 @@ static int out_put(char *ob, int *on, const char *s)
     return 0;
 }
 
-/* Copy src -> dst (dst truncated first) in 512-byte pieces. */
+/* Copy src -> dst (dst truncated first, once src is open: with every
+ * handle busy it used to be emptied all the same) in 512-byte pieces. */
 static int copy_file(const char *src, const char *dst)
 {
     char b[512];
     fs_file_t *f = fs_open_read(src);
     long g;
-    int rc = fs_truncate(dst);
+    int rc;
 
     if (f == 0)
         return -1;
+    rc = fs_truncate(dst);
     while (rc == FS_OK && (g = fs_read(f, b, sizeof b)) > 0)
         rc = fs_append(dst, b, (uint32_t)g);
     fs_close(f);
     return rc;
+}
+
+/* The copy over the playlist is a truncate and then appends: a power cut in
+ * it left the playlist empty or cut. PL_REDO names the playlist (one in-place
+ * store, after PL_TMP holds the whole new text) until the copy is done, and
+ * pl_finish() redoes a copy that was cut short: the copy only appends, so a
+ * playlist shorter than PL_TMP is one it did not finish. */
+static int pl_copy(const char *path)
+{
+    if (fs_ensure_file(PL_REDO, 512, 0) != FS_OK ||
+        fs_store_file(PL_REDO, path, (uint32_t)strlen(path)) != FS_OK ||
+        copy_file(PL_TMP, path) != FS_OK)
+        return -1;
+    (void)fs_truncate(PL_REDO);
+    return 0;
+}
+
+static void pl_finish(void)
+{
+    char path[PL_PATH];
+    unsigned long want = 0, have = 0;
+
+    if (fs_load_file(PL_REDO, path, sizeof path) <= 0)
+        return;
+    if (fs_size_file(PL_TMP, &want) == FS_OK &&
+        fs_size_file(path, &have) == FS_OK && have < want &&
+        copy_file(PL_TMP, path) != FS_OK)
+        return;                         /* tried again next time */
+    (void)fs_truncate(PL_REDO);
 }
 
 /* Remove entry a, or swap entries a and a + 1. An "#EXTINF" line travels
@@ -415,6 +447,7 @@ static int pl_edit(const char *path, int op, int a)
     char line[PL_LINE], pend[PL_LINE], held[2][PL_LINE], ob[512];
     int k = 0, on = 0, rc = 0, have = 0;
 
+    (void)fs_truncate(PL_REDO);          /* PL_TMP is about to change */
     if (fs_ensure_file(PL_TMP, PL_BYTES, 0) != FS_OK || fs_truncate(PL_TMP) != FS_OK ||
         rd_open(&r, path, 0) != 0)
         return -1;
@@ -480,7 +513,7 @@ static int pl_edit(const char *path, int op, int a)
     if (rc == 0 && on > 0 && fs_append(PL_TMP, ob, (uint32_t)on) != FS_OK)
         rc = -1;
     if (rc == 0)
-        rc = copy_file(PL_TMP, path) == FS_OK ? 0 : -1;
+        rc = pl_copy(path);
     log_printf("pl: edit %d %d rc %d", op, a, rc);
     return rc;
 }
@@ -812,6 +845,7 @@ static void new_done(void)
 
 static void pls_enter(void)
 {
+    pl_finish();
     pls_scan();
     if (s_lv.cursor >= s_npl + FIRST)
         menu_view_init(&s_lv);
