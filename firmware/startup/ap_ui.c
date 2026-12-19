@@ -2612,6 +2612,7 @@ void ap_ui_loop(void)
     player_set_bluetooth_level(settings_screen_get()->bt_level);
     player_set_gain(settings_screen_get()->hp_gain);
 #ifdef BOARD_AP30
+    audio_output_power_off();   /* ACODEC PLL off until the first Play */
     fs_set_hide_dot(settings_screen_get()->hide_dot);
     fsort_off = !settings_screen_get()->files_sort;
 #endif

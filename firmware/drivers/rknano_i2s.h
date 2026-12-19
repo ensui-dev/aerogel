@@ -43,6 +43,7 @@ void ap30_bt_housekeeping(void);
 /* ---- clock tree + I2S1 setup (moved verbatim; names kept) --------------- */
 
 void acodec_mux(uint8_t m4, uint8_t m5, uint8_t m6, uint8_t m7);
+void acodec_pll_off(void);     /* until the next acodec_mux() */
 void i2s1_setup(uint32_t rate, uint32_t mclk);
 
 /* ---- TX feeder ---------------------------------------------------------- */

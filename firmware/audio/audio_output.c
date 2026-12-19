@@ -580,7 +580,11 @@ void audio_output_power_off(void)
 #ifdef BOARD_AP30
     if (!s_dac_ready) {
         s_fmt_valid = 0;
-        return;                     /* never brought up: nothing to stop */
+        /* Never brought up: only the ACODEC PLL runs (from reset). */
+        cru_gate(G_PCLK_ACODEC, 1);
+        acodec_pll_off();
+        cru_gate(G_PCLK_ACODEC, 0);
+        return;
     }
 #endif
     dac_output_off();

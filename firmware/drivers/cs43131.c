@@ -488,6 +488,7 @@ void dac_output_off(void)
      * reset values; configure() runs the full bring-up after this
      * (s_dac_ready = 0), which raises GPIO2.2 again before any I2C. */
     ap30_gpio_out(2, 2, 0);
+    acodec_pll_off();                   /* I2S1's clock: acodec_mux() again */
     return;
 #endif
     dac_gpio_out(2, 0, 1);              /* hardware mute ON                */

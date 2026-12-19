@@ -347,6 +347,21 @@ void acodec_mux(uint8_t m4, uint8_t m5, uint8_t m6, uint8_t m7)
     *r200 |= 4u;
 }
 
+/* The ACODEC PLL off while nothing plays (TRM ACODEC_PLLCFG0 bit 2 output
+ * enable, PLLCFG5 bit 2 PLL_RESET, bit 0 PLL_PWD). It powers up with the
+ * chip (PLL_PWD resets to 0) and nothing switched it off. acodec_mux() above
+ * brings it back before every stream: output off, reset, factors, power on,
+ * reset release, 5 ms (the TRM asks for 200 us of lock). */
+void acodec_pll_off(void)
+{
+    volatile uint32_t *r200 = (volatile uint32_t *)(uintptr_t)(ACODEC_BASE + 0x200u);
+    volatile uint32_t *r214 = (volatile uint32_t *)(uintptr_t)(ACODEC_BASE + 0x214u);
+
+    *r200 &= ~4u;
+    *r214 |= 4u;
+    *r214 |= 1u;
+}
+
 /* ---- polled I2S feed -------------------------------------------------------- */
 
 /* Diag: TX FIFO level extremes seen since rknano_i2s_start(). If the TXDR
