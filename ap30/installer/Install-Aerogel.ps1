@@ -378,7 +378,15 @@ function Invoke-Install {
 # must match the firmware, so an install or update is only finished once they
 # are on the card: this step is not optional.
 function Offer-SdCard {
-    if ($SdDrive -and (Invoke-SdCard)) { return }
+    if ($SdDrive) {
+        # The firmware is already written: a card that is not ready yet must
+        # lead to the prompt below (a warning, not a "STOPPED" message).
+        if (-not (Get-Volume -DriveLetter $SdDrive.TrimEnd('\')[0] -ErrorAction SilentlyContinue)) {
+            Warn "$SdDrive is not ready yet: the firmware is written, the SD card step follows."
+        } else {
+            try { if (Invoke-SdCard) { return } } catch { if ("$_" -ne 'aerogel-stop') { Write-Host "Error: $_" -ForegroundColor Red }; Warn "The firmware is written; the SD card step follows." }
+        }
+    }
     Say ""
     Step "Last step: the SD card (required)"
     Say "Aerogel keeps part of itself on the SD card (Library, playlists, quick"

@@ -489,8 +489,17 @@ def do_install():
 def offer_sdcard():
     """The SD card files must match the firmware, so an install or update is
     only finished once they are on the card: this step is not optional."""
-    if ARGS.sd and do_sdcard():
-        return
+    if ARGS.sd:
+        # The firmware is already written: a card that is not ready yet must
+        # lead to the prompt below (a warning, not a "STOPPED" message).
+        if not os.path.isdir(ARGS.sd):
+            warn("%s is not ready yet: the firmware is written, the SD card step follows." % ARGS.sd)
+        else:
+            try:
+                if do_sdcard():
+                    return
+            except Stop:
+                warn("The firmware is written; the SD card step follows.")
     say()
     step("Last step: the SD card (required)")
     say("Aerogel keeps part of itself on the SD card (Library, playlists, quick")
