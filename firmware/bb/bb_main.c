@@ -122,14 +122,19 @@ static void trim_reset(void)
     s_lead_left = s_delay;
 }
 
+/* Word copy: the only caller writes whole 8-byte frames from the int32 PCM
+ * buffer at a frame-aligned offset, so `off`, `n` and the wrap point are all
+ * multiples of 4 (the ring is 64 KiB). The byte loop it replaces did four
+ * times the loads and stores for the same bytes. */
 static void ring_write(uint32_t off, const void *src, uint32_t n)
 {
-    const uint8_t *s = (const uint8_t *)src;
-    volatile uint8_t *base = (volatile uint8_t *)IPC_RING_BASE;
-    uint32_t pos = off & IPC_RING_MASK;
-    uint32_t first = IPC_RING_BYTES - pos;
+    const uint32_t *s = (const uint32_t *)src;
+    volatile uint32_t *base = (volatile uint32_t *)IPC_RING_BASE;
+    uint32_t pos = (off & IPC_RING_MASK) >> 2;
+    uint32_t first = (IPC_RING_BYTES >> 2) - pos;
     uint32_t i;
 
+    n >>= 2;
     if (n <= first) {
         for (i = 0; i < n; i++)
             base[pos + i] = s[i];
