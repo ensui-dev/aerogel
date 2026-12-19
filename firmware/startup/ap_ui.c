@@ -307,7 +307,7 @@ static int index_progress(uint32_t files, const char *name)
     snprintf(b, sizeof b, "%u files", (unsigned)files);
     line(1, b);
     line(2, name);
-    display_flush_rows(0, DISPLAY_H - 1);
+    display_flush_rows(8 + 1 * 14, 8 + 2 * 14 + 13);   /* the two lines only */
     return keys_power();
 }
 

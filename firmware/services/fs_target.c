@@ -100,6 +100,16 @@ static const vol_t *s_lc_v;
 static uint32_t s_lc_clus, s_lc_next;
 static cur_t s_lc_d;
 
+/* Path lookup hint: the cursor at the last file name found and its
+ * folder. The index walk opens a folder's files in order,
+ * each twice (tags, then the cover), so the next lookup finds its name at the
+ * hint or just after it instead of scanning the folder from its first entry:
+ * O(n) instead of O(n^2) for a big folder. A miss scans from the start as
+ * before. Used only while the listing cursor is valid (s_lc_v: dropped by
+ * every write and (un)mount). */
+static cur_t s_rh;
+static uint32_t s_rh_dir;
+
 /* Diagnostics (field report: index commit -3, walk ending at 68 files):
  * where the last write path failed, why the last directory read ended
  * ('Z' end marker, 'C' chain end, 'L' run end, 'R' read error, 'F' fixed
@@ -530,15 +540,34 @@ static int resolve(const char *path, const vol_t **pv)
     s_ent.cap = 0;
     s_ent.mtime = 0;
     s_ent.clus = v->type == T_FAT16 ? 0u : v->root;
+    if (s_lc_v != v)
+        s_rh.v = NULL;                 /* written or remounted since */
     for (c = component(c + n, &n); n; c = component(c + n, &n)) {
-        int found = 0;
+        uint32_t dir = s_ent.clus;
+        int found = 0, pass;
+        cur_t d0;
 
         if (!s_ent.is_dir)
             return FS_ERR_OPEN;
-        cur_init(&d, v, &s_ent);
-        while (dir_read(&d, &s_ent) == 1) {
-            if ((found = name_eq(c, s_ent.name, n)))
+        cur_init(&d0, v, &s_ent);
+        pass = s_rh.v == v && s_rh_dir == dir;
+        d = pass ? s_rh : d0;          /* from the last match on, then all */
+        for (;;) {
+            cur_t at = d;
+
+            if (dir_read(&d, &s_ent) != 1) {
+                if (!pass--)
+                    break;
+                d = d0;
+                continue;
+            }
+            if ((found = name_eq(c, s_ent.name, n))) {
+                if (!s_ent.is_dir) {   /* a file (folders would clobber it) */
+                    s_rh = at;
+                    s_rh_dir = dir;
+                }
                 break;
+            }
             pump_dir();
         }
         if (!found)
