@@ -5,3 +5,6 @@ C build (no _ARM_ASSEM_: its ARM-mode assembly does not assemble as Thumb-2).
 Modified (marked "Aerogel:"): os.h maps alloca to tremor_alloca() under
 TREMOR_HEAP_ALLOCA, a heap arena in the Aerogel Vorbis overlay; codebook.c
 wraps vorbis_book_unpack to release that arena after each book.
+os_types.h maps _ogg_malloc/_ogg_calloc/_ogg_realloc to tremor_malloc() and
+friends under TREMOR_HEAP_ALLOCA: an allocation that fails leaves the
+vorbisfile call (ovl_vorbis.c) instead of returning NULL.

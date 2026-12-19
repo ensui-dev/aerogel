@@ -27,9 +27,21 @@
 
 /* make it easy on the folks that want to compile the libs with a
    different malloc than stdlib */
+#ifdef TREMOR_HEAP_ALLOCA
+/* Aerogel: Tremor does not check its allocations; these leave the
+   top-level vorbisfile call instead of returning NULL (ovl_vorbis.c). */
+#  include <stddef.h>
+void *tremor_malloc(size_t n);
+void *tremor_calloc(size_t n, size_t m);
+void *tremor_realloc(void *p, size_t n);
+#  define _ogg_malloc  tremor_malloc
+#  define _ogg_calloc  tremor_calloc
+#  define _ogg_realloc tremor_realloc
+#else
 #define _ogg_malloc  malloc
 #define _ogg_calloc  calloc
 #define _ogg_realloc realloc
+#endif
 #define _ogg_free    free
 
 #ifdef _WIN32 
