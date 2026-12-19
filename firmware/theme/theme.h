@@ -43,8 +43,14 @@ typedef struct theme
  *   theme_get()  returns a pointer valid until the next theme_set()/load.
  *   theme_set()  copies *t into the current slot (NULL is ignored).
  * On first use the current theme defaults to built-in theme 0 ("Classic").
+ *
+ * Declared const: the result is always the address of the one current slot,
+ * so the compiler may reuse a pointer it already has instead of calling again
+ * (every THEME_COLOR_* use is a call). The lazy default is written by the
+ * first call ever, before anyone holds the pointer, and never again; reads
+ * through the pointer are not cached across other calls.
  */
-const theme_t *theme_get(void);
+const theme_t *theme_get(void) __attribute__((const));
 void           theme_set(const theme_t *t);
 
 /*

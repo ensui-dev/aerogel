@@ -243,7 +243,8 @@ void settings_screen_store(void);    /* settings_save() the live copy       */
 /* Quick settings: apply + persist the playback modes immediately. */
 void settings_screen_set_shuffle(int on);
 void settings_screen_set_repeat(int mode);
-const rechord_settings_t *settings_screen_get(void);
+/* Always the address of the live copy: const, so the compiler can reuse it. */
+const rechord_settings_t *settings_screen_get(void) __attribute__((const));
 const menu_model_t       *settings_screen_model(void);
 const menu_view_t        *settings_screen_view(void);
 

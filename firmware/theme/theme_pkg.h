@@ -141,8 +141,10 @@ int theme_opt_rejected(void);
  * active layout is then reset to the defaults). */
 int theme_layout_load(const char *path);
 
-/* Active layout — never NULL; defaults when no package is loaded. */
-const theme_layout_t *theme_layout(void);
+/* Active layout — never NULL; defaults when no package is loaded. Declared
+ * const for the reason given at theme_get(): always the same address (the
+ * first call ever fills in the defaults), so a call can be reused. */
+const theme_layout_t *theme_layout(void) __attribute__((const));
 
 /* 1 when the active package declared `input=theme`: its skin prev/next map
  * owns VOL navigation on screens that use the theme key map. */
