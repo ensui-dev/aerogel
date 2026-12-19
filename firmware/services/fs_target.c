@@ -44,6 +44,7 @@ typedef struct {                     /* directory cursor */
     const vol_t *v;
     uint32_t clus, sec, off, left;   /* left: clusters, contiguous dirs only */
     int contig;
+    uint32_t hops;                   /* chain steps: a looped chain ends    */
 } cur_t;
 
 struct fs_file {
@@ -246,6 +247,7 @@ static uint32_t fat_next(const vol_t *v, uint32_t c)
 {
     const uint8_t *b;
 
+    fs_target_fat_raw = 1u;                  /* read error: not an end */
     if (v->type == T_FAT16) {
         if (!(b = sector(v, v->fat + c / 256u)))
             return 0;
@@ -259,6 +261,24 @@ static uint32_t fat_next(const vol_t *v, uint32_t c)
     }
     fs_target_fat_raw = c;
     return c >= 2u && c < v->nclus + 2u ? c : 0u;
+}
+
+/* fat_next() returns 0 for an end-of-chain mark, but also for a failed FAT
+ * read, a free or bad entry and a number out of range. Only a real end mark
+ * (its raw value: FAT16 >= 0xFFF8, FAT32/exFAT >= 0x0FFFFFF8) may be
+ * extended, or taken as "the directory ends here": a transient read error
+ * mid-chain otherwise linked a new cluster there and cut the rest of the
+ * chain off, or created a second entry of a name that exists. */
+static int at_end(uint32_t raw)
+{
+    return raw >= 0xFFF8u && (raw <= 0xFFFFu || raw >= 0x0FFFFFF8u);
+}
+
+/* The last directory walk read to the real end of the directory. */
+static int walk_ended(void)
+{
+    return fs_target_dir_end != 'R' &&
+           (fs_target_dir_end != 'C' || at_end(fs_target_fat_raw));
 }
 
 static uint32_t clus_lba(const vol_t *v, uint32_t c)
@@ -276,6 +296,7 @@ static void cur_init(cur_t *d, const vol_t *v, const ent_t *dir)
     d->clus = dir->clus;
     d->sec = d->off = 0;
     d->contig = dir->contig;
+    d->hops = 0;
     d->left = dir->contig ? (dir->cap + cl - 1u) / cl : 0u;
 }
 
@@ -299,8 +320,9 @@ static const uint8_t *cur_next(cur_t *d)
                     return fs_target_dir_end = 'L', NULL;
                 d->left--;
                 d->clus++;
-            } else if (!(d->clus = fat_next(d->v, d->clus))) {
-                return fs_target_dir_end = 'C', NULL;
+            } else if (++d->hops > d->v->nclus ||
+                       !(d->clus = fat_next(d->v, d->clus))) {
+                return fs_target_dir_end = 'C', NULL;   /* (loop: raw != end) */
             }
         }
         b = sector(d->v, clus_lba(d->v, d->clus) + d->sec);
@@ -1095,6 +1117,8 @@ static int dir_slots(const vol_t *v, const ent_t *dir, unsigned need,
         }
         run = 0;
     }
+    if (!walk_ended())
+        return FS_ERR_IO;                /* not read to its end */
     if (dir->clus < 2u || dir->contig)
         return FS_ERR_UNSUPPORTED;       /* cannot grow this directory */
     if (dir_unend_before(v, dir, 0xFFFFFFFFu, 0u) != FS_OK)
@@ -1106,6 +1130,8 @@ static int dir_slots(const vol_t *v, const ent_t *dir, unsigned need,
             last = next;
             next = fat_next(v, last);
         }
+        if (!at_end(fs_target_fat_raw))
+            return FS_ERR_IO;            /* not the real last cluster */
         fresh = alloc_clus(v);
         if (fresh < 2u)
             return FS_ERR_IO;            /* volume full */
@@ -1349,7 +1375,9 @@ static int dir_find(const vol_t *v, const ent_t *dir, const char *name,
             *out = e;
             return 1;
         }
-    return 0;
+    /* Not read to the end: unknown, never "missing" (-1 leaves *out as it
+     * is: mkdir then reports the parent, create refuses). */
+    return walk_ended() ? 0 : -1;
 }
 
 /* ---- exFAT writes ---------------------------------------------------------
@@ -2015,6 +2043,8 @@ int fs_target_file_append(const char *path, const void *data, uint32_t len)
                 if (ex_fat_set(v, tail, 0xFFFFFFFFu) != FS_OK)
                     return FERR(3);
                 run = 0;
+            } else if (tail >= 2u && !at_end(fs_target_fat_raw)) {
+                return FERR(4);              /* read error / broken chain */
             }
             if (ex_grow((vol_t *)v, need_cl - owned, &head, &tail) != FS_OK)
                 return FS_ERR_IO;            /* ex_alloc set 21..25 */
@@ -2051,6 +2081,8 @@ int fs_target_file_append(const char *path, const void *data, uint32_t len)
             nx = fat_next(v, c);
             if (nx < 2u)
                 break;
+            if (have > v->nclus * v->spc)
+                return FERR(10);             /* looped chain */
             c = nx;
         }
     }
@@ -2061,6 +2093,9 @@ int fs_target_file_append(const char *path, const void *data, uint32_t len)
     if (need > have) {
         uint32_t extra = (need - have + v->spc - 1u) / v->spc;
         uint32_t k;
+
+        if (last >= 2u && !at_end(fs_target_fat_raw))
+            return FERR(10);                 /* read error / broken chain */
 
         for (k = 0; k < extra; k++) {
             uint32_t nc = alloc_clus(v);
@@ -2174,16 +2209,20 @@ int fs_size_file(const char *path, unsigned long *out)
 
 int fs_ensure_file(const char *path, uint32_t bytes, const char *template_text)
 {
-    fs_file_t *f;
+    const vol_t *v;
     unsigned n;
+    int r;
 
     if (path == 0)
         return FS_ERR_ARG;
-    f = fs_open_read(path);
-    if (f != 0) {
-        fs_close(f);
-        return FS_OK;                  /* exists: never touched */
-    }
+    /* By path, not through a read handle: with all four handles busy, or a
+     * read error on the way, the old probe took an existing file for
+     * missing and wrote the template over it (favorites, EQ, pairing). */
+    r = resolve(path, &v);
+    if (r == 0)
+        return s_ent.is_dir ? FS_ERR_OPEN : FS_OK;  /* exists: never touched */
+    if (r != FS_ERR_OPEN || !walk_ended())
+        return FS_ERR_IO;              /* not known to be missing */
     if (fs_target_file_create(path, bytes) != FS_OK)
         return FS_ERR_IO;
     if (template_text != 0 && template_text[0] != '\0') {
