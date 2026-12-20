@@ -61,11 +61,17 @@ static uint32_t   s_miss;               /* slices without a free read handle */
 
 static long a_read(void *ctx, void *buf, long len)
 {
-    long r;
+    long r, head = s_pos & 511;
 
     (void)ctx;
     if (s_f == 0)
         return -1;
+    /* Up to the next sector boundary once: then every refill starts on a
+     * sector and fs_read() reads it with one multi-block command; from an
+     * odd offset (a picture inside an MP3 tag) it went one command per
+     * 512 bytes for the whole picture. */
+    if (head != 0 && len > 512 - head)
+        len = 512 - head;
     r = fs_read(s_f, buf, (unsigned long)len);
     if (r > 0)
         s_pos += r;
