@@ -8,6 +8,9 @@
  * chunks (the bulk path), unaligned buffers, the player's sector-trimmed ring
  * refills after arbitrary seeks — and the same again with every multi-sector
  * read failing, which must fall back to single sectors with no data change.
+ * Also fs_target_loc() / fs_target_open_loc(): a file read slice by slice,
+ * opened again from its location each time (no path walk, no read for the
+ * open), and a location from before a remount refused.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -18,6 +21,7 @@
 
 static FILE *s_img;
 static unsigned s_multi;           /* rd() calls with count > 1 */
+static unsigned s_reads;           /* rd() calls */
 static int s_fail_multi;           /* inject: every count > 1 read fails */
 static int s_failures;
 
@@ -26,6 +30,7 @@ static int s_failures;
 
 static int img_read(uint32_t lba, uint32_t count, void *buf)
 {
+    s_reads++;
     if (count > 1u) {
         s_multi++;
         if (s_fail_multi)
@@ -102,6 +107,43 @@ static int read_ring(const char *path, int file, uint32_t seek)
     return pos == FILE_BYTES;
 }
 
+/* Read `path` 3000 bytes per open, each open from the location the last
+ * one left (as a cover decoded in slices does); 1 = all bytes match and no
+ * open read anything. */
+static int read_by_loc(const char *path, int file)
+{
+    fs_target_loc_t loc;
+    fs_file_t *f = fs_open_read(path);
+    uint32_t pos = 0;
+
+    if (f == 0)
+        return 0;
+    fs_target_loc(f, &loc);
+    fs_close(f);
+    while (pos < FILE_BYTES) {
+        unsigned before = s_reads;
+        long r;
+
+        f = fs_target_open_loc(&loc);
+        if (f == 0)
+            return 0;
+        if (s_reads != before || fs_seek(f, (long)pos) != (long)pos ||
+            (r = fs_read(f, s_buf, 3000)) <= 0) {
+            fs_close(f);
+            return 0;
+        }
+        for (long k = 0; k < r; k++)
+            if (s_buf[k] != pat(file, pos + (uint32_t)k)) {
+                fs_close(f);
+                return 0;
+            }
+        pos += (uint32_t)r;
+        fs_target_loc(f, &loc);
+        fs_close(f);
+    }
+    return pos == FILE_BYTES;
+}
+
 static void patterns(const char *tag)
 {
     static const uint32_t seeks[] = { 0, 1, 511, 512, 513, 4095, 4096,
@@ -124,6 +166,8 @@ static void patterns(const char *tag)
             ok &= read_ring(p, (int)i, seeks[k]);
         snprintf(m, sizeof m, "%s %s: ring refills after 9 seeks", tag, p);
         CHECK(ok, m);
+        snprintf(m, sizeof m, "%s %s: opened from its location per slice", tag, p);
+        CHECK(read_by_loc(p, (int)i), m);
     }
 }
 
@@ -131,6 +175,9 @@ int main(int argc, char **argv)
 {
     static uint8_t chunk[5000];
     uint32_t done = 0;
+    fs_target_loc_t old;
+    fs_file_t *h[5];
+    int nh = 0;
 
     if (argc != 2 || (s_img = fopen(argv[1], "r+b")) == 0)
         return 2;
@@ -161,10 +208,21 @@ int main(int argc, char **argv)
     patterns("bulk");
     CHECK(s_multi > 0, "the bulk path issued multi-sector reads");
 
+    h[0] = fs_open_read("/SD/a.bin");
+    fs_target_loc(h[0], &old);
+    fs_close(h[0]);
+    while (nh < 5 && (h[nh] = fs_open_read("/SD/b.bin")) != 0)
+        nh++;
+    CHECK(nh > 0 && fs_target_open_loc(&old) == 0,
+          "no handle free: opening from a location gives NULL");
+    while (nh > 0)
+        fs_close(h[--nh]);
+
     /* A card that rejects CMD18: the first failure switches the volume to
      * single sectors and the data must still be exact. */
     fs_target_unmount(1);
     CHECK(fs_target_mount(1, "SD", img_read, 0) == 0, "remount");
+    CHECK(fs_target_open_loc(&old) == 0, "a location from before the remount is refused");
     s_fail_multi = 1;
     s_multi = 0;
     patterns("fallback");

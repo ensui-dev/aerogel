@@ -14,7 +14,9 @@
  * ARTCACHE slot, with the slot header cleared first and set last (as
  * art_png.c writes a Core B cover). The file is opened per slice and closed
  * again, so no read handle is held between slices: playback needs them, and
- * a USB session or a card swap in between invalidates them.
+ * a USB session or a card swap in between invalidates them. It is opened
+ * from its location (fs_target_loc()), its path is walked again only after
+ * a remount: on a real card the walk cost more than half of an 8 ms slice.
  *
  * Linked to run at _ovl_png_start (firmware_ap30.ld .ovl_png, after .bss);
  * build.sh extracts .ovl_png as png_a.ovl and puts its CRC in aerogel.apx.
@@ -24,6 +26,7 @@
 
 #include "art_png.h"
 #include "fs.h"
+#include "fs_target.h"
 #include "log.h"
 #include "rechord_files.h"
 #include "startup/apx.h"
@@ -47,6 +50,7 @@ static uint32_t   s_key;                /* cover being decoded, 0 = none    */
 static uint32_t   s_failed;             /* last cover that failed here      */
 static uint32_t   s_slot_off;           /* byte offset of its cache slot    */
 static char       s_path[FS_NAME_MAX];
+static fs_target_loc_t s_loc;           /* where it is: no path walk        */
 static fs_file_t *s_f;                  /* open during a slice only         */
 static long       s_pos;                /* file offset of the next read     */
 static long       s_size;               /* size at the start: must not move */
@@ -89,9 +93,16 @@ static int file_open(void)
 {
     unsigned long size;
 
-    s_f = fs_open_read(s_path);
-    if (s_f == 0)
-        return fs_size_file(s_path, &size) == FS_OK ? 1 : -1;
+    if (s_loc.gen == fs_target_mount_gen) {
+        s_f = fs_target_open_loc(&s_loc);
+        if (s_f == 0)
+            return 1;
+    } else {                            /* remounted: by its path, once */
+        s_f = fs_open_read(s_path);
+        if (s_f == 0)
+            return fs_size_file(s_path, &size) == FS_OK ? 1 : -1;
+        fs_target_loc(s_f, &s_loc);
+    }
     if (fs_file_size(s_f) != s_size || fs_seek(s_f, s_pos) != s_pos) {
         file_close();
         return -1;
@@ -137,6 +148,7 @@ int pnga_start(const char *path, uint32_t off, uint32_t key, uint32_t slot_off)
     if (s_f == 0)
         return (int)ART_ERR_READ;
     s_size = fs_file_size(s_f);
+    fs_target_loc(s_f, &s_loc);
     rc = png_begin(&s_aio, (long)off);  /* reads up to the first IDAT */
     file_close();
     if (rc != 0)
@@ -176,6 +188,7 @@ int pnga_run(unsigned ms)
                 fs_pump();
             t = log_now_ms() - t0;
         } while (rc == PNG_MORE && t < ms);
+        fs_target_loc(s_f, &s_loc);     /* the cluster reached, for the next */
         file_close();
         s_ms += t;
         s_slices++;

@@ -18,6 +18,26 @@ typedef int (*fs_block_read_t)(uint32_t lba, uint32_t count, void *buf);
 int fs_target_mount(int idx, const char *name, fs_block_read_t rd, uint32_t base);
 void fs_target_unmount(int idx);
 
+/* ---- opening a file again without its path ----------------------------
+ * Where an open file lives, so it can be opened again later without walking
+ * its path: a cover decoded in slices opens its file once per slice, and on
+ * a real card each directory sector of the walk is a single-sector read of
+ * about 0.8 ms, more than a slice for a file deep in a big folder. The
+ * location keeps the cluster reached, so the next open does not walk the
+ * FAT from the start either. It is good until the next (un)mount
+ * (fs_target_mount_gen moves on); the file must not be written meanwhile. */
+typedef struct {
+    const void *v;
+    uint32_t first, size, clus, cidx, gen;
+    int contig;
+} fs_target_loc_t;
+
+extern uint32_t fs_target_mount_gen;
+void fs_target_loc(struct fs_file *f, fs_target_loc_t *loc);
+/* A new handle (seek before reading); NULL = no handle free, or loc->gen
+ * is old. */
+struct fs_file *fs_target_open_loc(const fs_target_loc_t *loc);
+
 /* "FAT32" / "exFAT" / "FAT16", or NULL when not mounted. */
 const char *fs_target_type(int idx);
 
