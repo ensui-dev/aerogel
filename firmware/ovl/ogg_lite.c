@@ -40,7 +40,10 @@ static int br_fill(ogg_t *o)
         return 1;
     if (o->io->tell(o->io->ctx) != o->rb_off && o->io->seek(o->io->ctx, o->rb_off) != o->rb_off)
         return -1;
-    n = o->io->read(o->io->ctx, o->rb, OGG_RB_BYTES);
+    /* Up to the next sector boundary after OGG_RB_BYTES: right after a seek
+     * that is exactly the chunk the AP reads ahead first (bfs.c), so a page
+     * walk over a big OpusTags packet waits for one chunk per page. */
+    n = o->io->read(o->io->ctx, o->rb, OGG_RB_BYTES - (o->rb_off & 511));
     if (n < 0)
         return -1;
     if (n == 0)

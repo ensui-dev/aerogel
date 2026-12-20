@@ -56,6 +56,7 @@ static unsigned long s_rd_max;
 typedef struct {
     codec_io_t *io;
     int         slot;
+    uint32_t    near;               /* RD below this: one chunk ahead only */
 } bfs_svc_t;
 
 static bfs_svc_t s_cur;                  /* ring B is reading              */
@@ -150,6 +151,7 @@ static void ring_publish(bfs_svc_t *s, long size)
 {
     const uint16_t *w = k_w[s->slot];
 
+    s->near = 0;
     CTRL[w[W_BASE]] = 0;
     CTRL[w[W_RD]] = 0;
     CTRL[w[W_WR]] = 0;
@@ -280,6 +282,11 @@ static void poll_svc(bfs_svc_t *s)
             CTRL[w[W_RD]] = to - base;
             CTRL[w[W_WR]] = to - base;
             CTRL[w[W_EOF]] = 0;
+            /* Until B has read two chunks from here, stay one chunk ahead:
+             * B may seek on at once (an Ogg page walk over a big OpusTags
+             * picture seeks once per 64 KiB page), and a full ring per
+             * seek read most of the skipped bytes from the card. */
+            s->near = to - base + 2u * REFILL_CHUNK;
         }
         dmb();
         CTRL[w[W_SEEK_ACK]] = CTRL[w[W_SEEK_SEQ]];
@@ -297,8 +304,10 @@ static void poll_svc(bfs_svc_t *s)
     /* Refill in REFILL_CHUNK steps, not every few hundred bytes B consumed:
      * each read then moves whole sectors in one SD command. The ring stays
      * within one chunk of full (32 KiB ring: >= 28 KiB = ~80 ms at 24/96),
-     * and B can only be waiting on an EMPTY ring, which is always refilled. */
-    while (freeb >= REFILL_CHUNK) {
+     * except for the first two chunks after a seek (one chunk ahead), and B
+     * can only be waiting on an EMPTY ring, which is always refilled. */
+    while (freeb >= REFILL_CHUNK &&
+           ((int32_t)(rd - s->near) >= 0 || wr - rd < REFILL_CHUNK)) {
         uint32_t pos = wr & ring_mask;
         uint32_t first = ring_bytes - pos;
         uint32_t n = (freeb < first) ? freeb : first;

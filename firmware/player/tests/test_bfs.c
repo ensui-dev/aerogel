@@ -6,7 +6,8 @@
  * is available from RD, publish RD; a seek posts SEEK_TO/SEEK_SEQ, waits for
  * SEEK_ACK and then reads from BASE + RD. B consumes odd amounts and seeks to
  * odd offsets; every byte must match the file, the ring must be refilled to
- * within one chunk, and the reads must start on file sectors.
+ * within one chunk, and the reads must start on file sectors. Right after a
+ * seek the AP stays one to two chunks ahead until B has read two chunks.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -68,11 +69,14 @@ static long b_seek(uint32_t to)
     return (long)(CTRL[IPC_F_BASE] + CTRL[IPC_F_RD]);
 }
 
-/* Consume from `pos` to EOF in odd steps; 1 = every byte right. */
-static int b_drain(uint32_t pos, int *refill_ok)
+/* Consume from `pos` to EOF in odd steps; 1 = every byte right. `seeked`:
+ * `pos` is a seek target, so the first two chunks are read with the AP one
+ * chunk ahead (bfs.c, poll_svc()). */
+static int b_drain(uint32_t pos, int seeked, int *refill_ok, int *near_ok)
 {
     static uint8_t buf[5000];
     static const long steps[] = { 1, 333, 4096, 17, 1500, 4999, 512, 77 };
+    const uint32_t start = pos;
     unsigned k = 0;
 
     for (;;) {
@@ -83,9 +87,15 @@ static int b_drain(uint32_t pos, int *refill_ok)
                 return 0;
         pos += (uint32_t)n;
         bfs_poll();
-        /* After a poll the ring is within one chunk of full (or at EOF). */
-        if (!CTRL[IPC_F_EOF] &&
-            IPC_FILE_BYTES - (CTRL[IPC_F_WR] - CTRL[IPC_F_RD]) >= 4096u)
+        /* After a poll the ring is within one chunk of full (or at EOF);
+         * after a seek, until B has read two chunks, one to two chunks. */
+        if (seeked && pos - start < 2u * 4096u) {
+            uint32_t avail = CTRL[IPC_F_WR] - CTRL[IPC_F_RD];
+
+            if (!CTRL[IPC_F_EOF] && (avail < 4096u || avail > 2u * 4096u))
+                *near_ok = 0;
+        } else if (!CTRL[IPC_F_EOF] &&
+                   IPC_FILE_BYTES - (CTRL[IPC_F_WR] - CTRL[IPC_F_RD]) >= 4096u)
             *refill_ok = 0;
         if (n == 0)
             break;
@@ -100,7 +110,7 @@ int main(void)
                                       SIZE - 700, SIZE - 1, 123457 };
     FILE *f;
     unsigned i;
-    int ok, refill = 1, aligned = 1;
+    int ok, refill = 1, aligned = 1, near = 1;
 
     printf("=== bfs file ring ===\n");
     if (mmap((void *)(uintptr_t)IPC_SHARED_BASE, 0x10000u,
@@ -120,7 +130,7 @@ int main(void)
     bfs_poll();
     CHECK(CTRL[IPC_F_WR] - CTRL[IPC_F_RD] == IPC_FILE_BYTES,
           "initial fill tops the ring");
-    CHECK(b_drain(0, &refill), "sequential read: every byte right");
+    CHECK(b_drain(0, 0, &refill, &near), "sequential read: every byte right");
 
     ok = 1;
     for (i = 0; i < sizeof seeks / sizeof seeks[0]; i++) {
@@ -140,11 +150,12 @@ int main(void)
             ((CTRL[IPC_F_BASE] + CTRL[IPC_F_WR]) & 511u) != 0u &&
             CTRL[IPC_F_BASE] + CTRL[IPC_F_WR] != SIZE)
             aligned = 0;
-        ok &= b_drain(seeks[i], &refill);
+        ok &= b_drain(seeks[i], 1, &refill, &near);
     }
     CHECK(ok, "10 seeks (odd offsets, near EOF): position and data right");
     CHECK(aligned, "after a seek the ring is sector-based and refills end on sectors");
     CHECK(refill, "every poll leaves the ring within one chunk of full");
+    CHECK(near, "after a seek: one to two chunks ahead until B has read two");
     bfs_close();
     remove(PATH);
 
