@@ -61,6 +61,25 @@ if [ -n "$MKFS" ]; then
 else
     echo "test_fs_bulk: skipped (no mkfs.fat)"
 fi
+# fs_target listing cursor and lookup hint across writes (FAT16/FAT32 with
+# mkfs.fat, exFAT with mkfs.exfat when there).
+MKEX=$(command -v mkfs.exfat || command -v /usr/sbin/mkfs.exfat || true)
+if [ -n "$MKFS" ]; then
+    $CC $CFLAGS -Wno-error=maybe-uninitialized -I.. -o .work/test_fs_lookup test_fs_lookup.c ../fs_target.c 2>/dev/null
+    truncate -s 32M .work/look16.img && "$MKFS" -F 16 -s 8 .work/look16.img >/dev/null
+    .work/test_fs_lookup .work/look16.img
+    truncate -s 40M .work/look32.img && "$MKFS" -F 32 -s 1 .work/look32.img >/dev/null
+    .work/test_fs_lookup .work/look32.img
+    if [ -n "$MKEX" ]; then
+        truncate -s 64M .work/lookex.img && "$MKEX" -c 32K .work/lookex.img >/dev/null
+        .work/test_fs_lookup .work/lookex.img
+    else
+        echo "test_fs_lookup: exFAT skipped (no mkfs.exfat)"
+    fi
+    rm -f .work/look16.img .work/look32.img .work/lookex.img
+else
+    echo "test_fs_lookup: skipped (no mkfs.fat)"
+fi
 .work/test_store
 .work/test_scratch
 .work/test_media_db

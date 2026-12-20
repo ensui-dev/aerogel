@@ -6,6 +6,7 @@
  * Names are reported as UTF-8; matching is ASCII case-insensitive.
  * Written from the FAT / exFAT on-disk format, no third-party code.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -94,8 +95,9 @@ static int is_boot(const uint8_t *b)
 /* Resume point of the last directory listing: the next index and the cursor
  * just past it. A walk that lists a folder entry by entry (the index scan)
  * then reads the folder once instead of once per entry: a Games folder of
- * thousands of ROMs took minutes and looked hung (field report). Any write
- * or (un)mount drops it, since a created or removed entry shifts indices. */
+ * thousands of ROMs took minutes and looked hung (field report). A new
+ * entry or an (un)mount drops it (dir_changed()), since a created entry can
+ * shift indices. Other writes keep it: see dir_changed(). */
 static const vol_t *s_lc_v;
 static uint32_t s_lc_clus, s_lc_next;
 static cur_t s_lc_d;
@@ -104,11 +106,30 @@ static cur_t s_lc_d;
  * folder. The index walk opens a folder's files in order,
  * each twice (tags, then the cover), so the next lookup finds its name at the
  * hint or just after it instead of scanning the folder from its first entry:
- * O(n) instead of O(n^2) for a big folder. A miss scans from the start as
- * before. Used only while the listing cursor is valid (s_lc_v: dropped by
- * every write and (un)mount). */
+ * O(n) instead of O(n^2) for a big folder. A miss reads the folder once:
+ * from the hint to its end, then from its start up to the hint. A name
+ * found in another folder within HINT_NEAR entries (the LOG, state and
+ * index files the writes look up between two opens) leaves the hint where
+ * it is: that folder is cheap to scan anyway. Dropped with the listing
+ * cursor (dir_changed()). */
+#define HINT_NEAR 16u
 static cur_t s_rh;
 static uint32_t s_rh_dir;
+
+/* Both are positions inside a folder, so they stay right until a folder's
+ * entries move: here only when an entry is added (dirent_add(),
+ * ex_dirent_add(): a free slot before the cursor can be taken) or a volume is
+ * (un)mounted (another card, or a PC wrote it over USB). Nothing else moves
+ * an entry: file data, FAT, bitmap and FSInfo writes, and the in-place
+ * update of a file's own entry (size, first cluster, checksum: same name,
+ * same slot). Those used to drop both, and on exFAT every LOG flush and
+ * every state or index store updates an entry: the index walk then listed
+ * each folder from its start again after every store. */
+static __attribute__((noinline)) void dir_changed(void)
+{
+    s_lc_v = NULL;
+    s_rh.v = NULL;
+}
 
 /* Diagnostics (field report: index commit -3, walk ending at 68 files):
  * where the last write path failed, why the last directory read ended
@@ -132,7 +153,7 @@ int fs_target_mount(int idx, const char *name, fs_block_read_t rd, uint32_t base
     v->rd = rd;
     v->base = base;
     s_sec_vol = NULL;
-    s_lc_v = NULL;
+    dir_changed();
     if (!(b = sector(v, 0)))
         return FS_ERR_IO;
     if (!is_boot(b)) {
@@ -203,7 +224,7 @@ void fs_target_unmount(int idx)
                 s_files[i].used = 0;
         s_vol[idx].type = 0;
         s_sec_vol = NULL;
-        s_lc_v = NULL;
+        dir_changed();
     }
 }
 
@@ -551,34 +572,45 @@ static int resolve(const char *path, const vol_t **pv)
     s_ent.cap = 0;
     s_ent.mtime = 0;
     s_ent.clus = v->type == T_FAT16 ? 0u : v->root;
-    if (s_lc_v != v)
-        s_rh.v = NULL;                 /* written or remounted since */
     for (c = component(c + n, &n); n; c = component(c + n, &n)) {
         uint32_t dir = s_ent.clus;
-        int found = 0, pass;
+        int found = 0, mine, pass;
+        unsigned seen = 0;
+        uint32_t raw = 0;
+        char end = 0;
         cur_t d0;
 
         if (!s_ent.is_dir)
             return FS_ERR_OPEN;
         cur_init(&d0, v, &s_ent);
-        pass = s_rh.v == v && s_rh_dir == dir;
-        d = pass ? s_rh : d0;          /* from the last match on, then all */
+        mine = pass = s_rh.v == v && s_rh_dir == dir;
+        d = mine ? s_rh : d0;          /* from the last match on, then all */
         for (;;) {
             cur_t at = d;
 
+            if (mine && !pass && memcmp(&d, &s_rh, offsetof(cur_t, left)) == 0) {
+                fs_target_dir_end = end;    /* the first pass read the rest: */
+                fs_target_fat_raw = raw;    /* its end is the folder's end */
+                break;
+            }
             if (dir_read(&d, &s_ent) != 1) {
                 if (!pass--)
                     break;
+                end = fs_target_dir_end;
+                raw = fs_target_fat_raw;
                 d = d0;
                 continue;
             }
             if ((found = name_eq(c, s_ent.name, n))) {
-                if (!s_ent.is_dir) {   /* a file (folders would clobber it) */
+                /* a file (folders would clobber it), in the hint's folder
+                 * or after a long scan */
+                if (!s_ent.is_dir && (mine || seen >= HINT_NEAR)) {
                     s_rh = at;
                     s_rh_dir = dir;
                 }
                 break;
             }
+            seen++;
             pump_dir();
         }
         if (!found)
@@ -902,8 +934,7 @@ static int sec_write(const vol_t *v, uint32_t lba, const uint32_t *buf)
     if (v->wr(v->base + lba, 1u, buf) != 0)
         return FS_ERR_IO;
     s_sec_vol = 0;                   /* the cached sector is stale now */
-    s_lc_v = NULL;                   /* and a listing may have changed */
-    return FS_OK;
+    return FS_OK;                    /* (entries added: dir_changed()) */
 }
 
 static int sec_zero(const vol_t *v, uint32_t lba)
@@ -1233,6 +1264,7 @@ static int dirent_add(const vol_t *v, const ent_t *dir, const char *name,
         need = (unsigned)units + 1u;
     }
 
+    dir_changed();                       /* before dir_slots() writes */
     r = dir_slots(v, dir, need, &lba, &off);
     if (r != FS_OK)
         return r;
@@ -1486,6 +1518,7 @@ static int ex_set_store(const vol_t *v, const uint32_t *lba, const uint32_t *off
 {
     /* Secondaries first, the primary (0x85) last: until it lands the set
      * does not exist for any reader. */
+    dir_changed();                       /* a new set (ex_dirent_add) */
     for (unsigned i = n; i-- > 0u;) {
         int r = slot_write(v, lba[i], off[i], set + i * 32u);
 
