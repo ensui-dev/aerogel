@@ -16,6 +16,7 @@
 #include "../startup/apx.h"     /* AP30: the JPEG decoder runs from aerogel.apx */
 #include "art_png.h"            /* AP30: PNG covers (cache + Core B), apx too */
 #include "art_jpg.h"            /* AP30: JPEG covers decoded in slices */
+#include "fs_target.h"          /* AP30: fs_target_mount_gen */
 #define ART_JPG_READY() apx_ok()
 #else
 #define ART_JPG_READY() 1
@@ -332,7 +333,16 @@ static int load_embedded(const char *path)
 }
 
 /* Fallback: cover / folder .jpg / .png next to the track (untagged albums,
- * or a cover the tag does not carry). */
+ * or a cover the tag does not carry). Each name that is not there costs a
+ * scan of the whole folder, four per track: 0.65 s per track change in a
+ * folder of 400 tracks without covers on a microSD. The folder where none
+ * was found (FNV of its path, and the mount: a PC may add one over USB)
+ * is skipped until another folder is searched. A file that is there but
+ * could not be opened (all handles busy) is not taken for "none". */
+#ifdef BOARD_AP30
+static uint32_t s_none_dir, s_none_gen;
+#endif
+
 static int load_folder(const char *path)
 {
     static const char *const k_names[] = { "cover.jpg", "folder.jpg",
@@ -340,22 +350,43 @@ static int load_folder(const char *path)
     char p[256];
     size_t d = strlen(path);
     unsigned i;
+    int busy = 0;
+#ifdef BOARD_AP30
+    uint32_t h = 2166136261u;
+#endif
 
     while (d > 0 && path[d - 1] != '/')
         d--;
+#ifdef BOARD_AP30
+    for (i = 0; i < d; i++)
+        h = (h ^ (uint8_t)path[i]) * 16777619u;
+    if (h == s_none_dir && s_none_gen == fs_target_mount_gen)
+        return -1;
+#endif
     for (i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {
         size_t n = strlen(k_names[i]);
+        unsigned long sz;
         fs_file_t *f;
 
         if (d == 0 || d + n + 1 > sizeof p)
             return -1;
         memcpy(p, path, d);
         memcpy(p + d, k_names[i], n + 1);
+        if (fs_size_file(p, &sz) != FS_OK)
+            continue;                   /* not there (no handle needed) */
         f = fs_open_read(p);
+        busy |= f == 0;
         s_kind = i >= 2u ? ART_PIC_PNG : ART_PIC_JPEG;
         if (f != 0 && decode_from(f, p, 0, 0x7FFFFFFFu) >= 0)
             return s_ok ? 0 : 1;
     }
+#ifdef BOARD_AP30
+    if (!busy) {
+        s_none_dir = h;
+        s_none_gen = fs_target_mount_gen;
+    }
+#endif
+    (void)busy;
     return -1;
 }
 
