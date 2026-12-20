@@ -325,6 +325,54 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Tracks of an album folder deep in a big /SD/M: each lookup walks M to
+     * the album too. With a write and a small-folder lookup between the
+     * opens, the folder hint keeps that walk short as well. */
+    {
+        unsigned nd = s_short ? 120u : 30u, a;
+        char dir[96];
+
+        ok = fs_target_mkdir("/SD/M") == FS_OK;
+        for (a = 0; a < nd && ok; a++) {
+            if (s_short)
+                snprintf(dir, sizeof dir, "/SD/M/A%03u", a);
+            else
+                snprintf(dir, sizeof dir, "/SD/M/Album %02u - a generated folder name, 40 ch", a);
+            ok = fs_target_mkdir(dir) == FS_OK;
+        }
+        for (i = 0; i < 5u && ok; i++) {
+            char text[16];
+
+            snprintf(p, sizeof p, "%s/T%u.TXT", dir, i);
+            snprintf(text, sizeof text, "file %u", i);
+            ok = fs_target_file_create(p, 512u) == FS_OK &&
+                 fs_target_file_rewrite(p, text, (uint32_t)strlen(text)) == FS_OK;
+        }
+        CHECK(ok, "a big /SD/M with 5 tracks in its last album folder");
+        fs_target_unmount(1);
+        (void)mount();
+        snprintf(p, sizeof p, "%s/T0.TXT", dir);
+        s_reads = 0;
+        CHECK(content_ok(p, 0u), "its first track, cold");
+        cold = s_reads;
+        worst = 0;
+        ok = 1;
+        for (i = 1; i < 5u; i++) {
+            unsigned long sz;
+            unsigned before;
+
+            snprintf(p, sizeof p, "%s/T%u.TXT", dir, i);
+            ok &= log_append() && fs_size_file("/SD/LOG", &sz) == FS_OK;
+            before = s_reads;
+            ok &= content_ok(p, i);
+            if (s_reads - before > worst)
+                worst = s_reads - before;
+        }
+        CHECK(ok, "the next tracks with writes between: right contents");
+        snprintf(m, sizeof m, "each reads at most %u sectors (%u; cold %u)", NEAR, worst, cold);
+        CHECK(worst <= NEAR && cold > 2u * NEAR, m);
+    }
+
     /* A remount drops the hint: the same lookup reads as much as cold. */
     path_of(p, sizeof p, NFILES - 1u);
     (void)content_ok(p, NFILES - 1u);

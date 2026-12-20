@@ -102,19 +102,20 @@ static const vol_t *s_lc_v;
 static uint32_t s_lc_clus, s_lc_next;
 static cur_t s_lc_d;
 
-/* Path lookup hint: the cursor at the last file name found and its
- * folder. The index walk opens a folder's files in order,
- * each twice (tags, then the cover), so the next lookup finds its name at the
- * hint or just after it instead of scanning the folder from its first entry:
- * O(n) instead of O(n^2) for a big folder. A miss reads the folder once:
- * from the hint to its end, then from its start up to the hint. A name
- * found in another folder within HINT_NEAR entries (the LOG, state and
- * index files the writes look up between two opens) leaves the hint where
- * it is: that folder is cheap to scan anyway. Dropped with the listing
- * cursor (dir_changed()). */
+/* Path lookup hints: the cursor at the last file name found and its
+ * folder ([0]), and the same for a folder name ([1]: the album folder inside
+ * a big /Music, walked for every track of it). The index walk opens a
+ * folder's files in order, each twice (tags, then the cover), so the next
+ * lookup finds its name at the hint or just after it instead of scanning the
+ * folder from its first entry: O(n) instead of O(n^2) for a big folder. A
+ * miss reads the folder once: from the hint to its end, then from its start
+ * up to the hint. A name found in another folder within HINT_NEAR entries
+ * (the LOG, state and index files the writes look up between two opens)
+ * leaves the hint where it is: that folder is cheap to scan anyway. Dropped
+ * with the listing cursor (dir_changed()). */
 #define HINT_NEAR 16u
-static cur_t s_rh;
-static uint32_t s_rh_dir;
+static cur_t s_rh[2];
+static uint32_t s_rh_dir[2];
 
 /* Both are positions inside a folder, so they stay right until a folder's
  * entries move: here only when an entry is added (dirent_add(),
@@ -128,7 +129,7 @@ static uint32_t s_rh_dir;
 static __attribute__((noinline)) void dir_changed(void)
 {
     s_lc_v = NULL;
-    s_rh.v = NULL;
+    s_rh[0].v = s_rh[1].v = NULL;
 }
 
 /* Diagnostics (field report: index commit -3, walk ending at 68 files):
@@ -574,7 +575,7 @@ static int resolve(const char *path, const vol_t **pv)
     s_ent.clus = v->type == T_FAT16 ? 0u : v->root;
     for (c = component(c + n, &n); n; c = component(c + n, &n)) {
         uint32_t dir = s_ent.clus;
-        int found = 0, mine, pass;
+        int found = 0, mine, pass, k;
         unsigned seen = 0;
         uint32_t raw = 0;
         char end = 0;
@@ -583,12 +584,13 @@ static int resolve(const char *path, const vol_t **pv)
         if (!s_ent.is_dir)
             return FS_ERR_OPEN;
         cur_init(&d0, v, &s_ent);
-        mine = pass = s_rh.v == v && s_rh_dir == dir;
-        d = mine ? s_rh : d0;          /* from the last match on, then all */
+        k = s_rh[1].v == v && s_rh_dir[1] == dir;  /* the hint in `dir` */
+        mine = pass = s_rh[k].v == v && s_rh_dir[k] == dir;
+        d = mine ? s_rh[k] : d0;       /* from the last match on, then all */
         for (;;) {
             cur_t at = d;
 
-            if (mine && !pass && memcmp(&d, &s_rh, offsetof(cur_t, left)) == 0) {
+            if (mine && !pass && memcmp(&d, &s_rh[k], offsetof(cur_t, left)) == 0) {
                 fs_target_dir_end = end;    /* the first pass read the rest: */
                 fs_target_fat_raw = raw;    /* its end is the folder's end */
                 break;
@@ -602,11 +604,14 @@ static int resolve(const char *path, const vol_t **pv)
                 continue;
             }
             if ((found = name_eq(c, s_ent.name, n))) {
-                /* a file (folders would clobber it), in the hint's folder
-                 * or after a long scan */
-                if (!s_ent.is_dir && (mine || seen >= HINT_NEAR)) {
-                    s_rh = at;
-                    s_rh_dir = dir;
+                /* the file or the folder slot: in the hint's folder, or
+                 * after a long scan */
+                if (s_ent.is_dir != k)
+                    mine = s_rh[!k].v == v && s_rh_dir[!k] == dir;
+                k = s_ent.is_dir;
+                if (mine || seen >= HINT_NEAR) {
+                    s_rh[k] = at;
+                    s_rh_dir[k] = dir;
                 }
                 break;
             }
