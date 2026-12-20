@@ -1930,7 +1930,12 @@ static int write_range(const vol_t *v, uint32_t first, int contig, uint32_t off,
         }
         if (chunk > 512u - off)
             chunk = 512u - off;
-        if (v->rd(v->base + clus_lba(v, c) + coff, 1u, sec) != 0)
+        /* Read the sector only when some of its old bytes stay: not for a
+         * whole sector, nor for an append from a sector's start (the rest
+         * is zeroed). Index, SORT.IDX and cover-cache stores are whole
+         * sectors: one card command each instead of two. */
+        if ((off != 0u || (!zero_tail && chunk != 512u)) &&
+            v->rd(v->base + clus_lba(v, c) + coff, 1u, sec) != 0)
             return FERR(33);
         if (zero_tail)
             memset((uint8_t *)sec + off, 0, 512u - off);
