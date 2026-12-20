@@ -345,13 +345,16 @@ static fs_dirent_t s_folder_ent;
 
 int browser_folder_resolve(uint16_t idx, char *path, int cap)
 {
-    uint32_t got = 0, total = 0;
+    uint32_t got = 0;
     size_t len = strlen(s_folder_dir), nlen;
 
     if (!(idx & BROWSER_FOLDER_TAG) || len == 0 || path == 0)
         return -1;
+    /* No total: the listing stops at the entry, and the next position goes
+     * on from there (fs_target's listing cursor) instead of walking the
+     * folder's path and listing the whole folder for every track. */
     if (fs_list_dir(s_folder_dir, (uint32_t)(idx & ~BROWSER_FOLDER_TAG),
-                    &s_folder_ent, 1, &got, &total) != 0 ||
+                    &s_folder_ent, 1, &got, NULL) != 0 ||
         got != 1 || s_folder_ent.is_dir)
         return -1;
     nlen = strlen(s_folder_ent.name);
