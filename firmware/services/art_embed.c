@@ -262,7 +262,7 @@ static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t le
     }
 #ifdef BOARD_AP30
     if (ART_JPG_READY())
-        rc = art_jpg_start(f, s_track, path, off, len, s_img);
+        rc = art_jpg_start(f, s_track, off, len, s_img);
 #endif
     fs_close(f);
     return rc;

@@ -110,6 +110,10 @@ char fs_target_dir_end;
 uint32_t fs_target_fat_raw;
 #define FERR(c) (fs_target_err = (c), FS_ERR_IO)
 
+/* Moves at every (un)mount: a file location (fs_target_loc()) is good only
+ * on the mount it was taken on. */
+uint32_t fs_target_mount_gen;
+
 int fs_target_mount(int idx, const char *name, fs_block_read_t rd, uint32_t base)
 {
     vol_t *v;
@@ -117,6 +121,7 @@ int fs_target_mount(int idx, const char *name, fs_block_read_t rd, uint32_t base
 
     if (idx < 0 || idx >= FS_VOLUMES || !rd)
         return FS_ERR_ARG;
+    fs_target_mount_gen++;
     v = &s_vol[idx];
     memset(v, 0, sizeof *v);
     v->rd = rd;
@@ -188,6 +193,7 @@ int fs_target_info(int idx, uint32_t *nclus, uint32_t *spc, uint32_t *nfats,
 void fs_target_unmount(int idx)
 {
     if (idx >= 0 && idx < FS_VOLUMES) {
+        fs_target_mount_gen++;
         for (unsigned i = 0; i < sizeof s_files / sizeof s_files[0]; i++)
             if (s_files[i].v == &s_vol[idx])
                 s_files[i].used = 0;
@@ -654,16 +660,10 @@ int fs_list_dir_each(const char *path, fs_dirent_cb cb)
     return (int)i;
 }
 
-fs_file_t *fs_open_read(const char *path)
+/* A free handle on the file at (v, first, size, contig), at offset 0. */
+static fs_file_t *file_take(const vol_t *v, uint32_t first, uint32_t size,
+                            int contig)
 {
-    const vol_t *v;
-    int r;
-
-    s_pump_ok = 1;
-    r = resolve(path, &v);
-    s_pump_ok = 0;
-    if (r != 0 || s_ent.is_dir)
-        return NULL;
     for (unsigned i = 0; i < sizeof s_files / sizeof s_files[0]; i++) {
         struct fs_file *f = &s_files[i];
 
@@ -672,14 +672,52 @@ fs_file_t *fs_open_read(const char *path)
         memset(f, 0, sizeof *f);
         f->used = 1;
         f->v = v;
-        f->first = f->clus = s_ent.clus;
-        f->size = s_ent.size;
-        f->contig = s_ent.contig;
-        if (fs_pump != NULL)
-            fs_pump();
+        f->first = f->clus = first;
+        f->size = size;
+        f->contig = contig;
         return f;
     }
     return NULL;
+}
+
+fs_file_t *fs_open_read(const char *path)
+{
+    const vol_t *v;
+    fs_file_t *f;
+    int r;
+
+    s_pump_ok = 1;
+    r = resolve(path, &v);
+    s_pump_ok = 0;
+    if (r != 0 || s_ent.is_dir)
+        return NULL;
+    f = file_take(v, s_ent.clus, s_ent.size, s_ent.contig);
+    if (f != NULL && fs_pump != NULL)
+        fs_pump();
+    return f;
+}
+
+void fs_target_loc(fs_file_t *f, fs_target_loc_t *loc)
+{
+    loc->v = f->v;
+    loc->first = f->first;
+    loc->size = f->size;
+    loc->clus = f->clus;
+    loc->cidx = f->cidx;
+    loc->contig = f->contig;
+    loc->gen = fs_target_mount_gen;
+}
+
+fs_file_t *fs_target_open_loc(const fs_target_loc_t *loc)
+{
+    fs_file_t *f = NULL;
+
+    if (loc->gen == fs_target_mount_gen &&
+        (f = file_take(loc->v, loc->first, loc->size, loc->contig)) != NULL) {
+        f->clus = loc->clus;
+        f->cidx = loc->cidx;
+    }
+    return f;
 }
 
 /* fs_pump is also called after each fs_open_read/fs_read/fs_list_dir returns,

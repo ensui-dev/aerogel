@@ -73,7 +73,7 @@ typedef struct {
     uint16_t look[2][256];       /* 8-bit lookahead: len << 8 | value, 0 = longer */
     uint16_t srcx[MAX_SIDE], srcy[MAX_SIDE];
     uint8_t in[2048];
-    char aux[JPG_AUX_BYTES];     /* the caller's, kept as long as J        */
+    char aux[JPG_AUX_BYTES] __attribute__((aligned(4)));  /* the caller's */
 } jpg_state_t;
 #ifdef BOARD_AP30
 #define J (*(jpg_state_t *)(void *)(workbuf_region + WORKBUF_UPPER_OFF))

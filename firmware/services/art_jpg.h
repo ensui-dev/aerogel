@@ -15,18 +15,19 @@
 
 #include "fs.h"
 
-/* Start decoding the JPEG at [off, off+len) of the open file `f` (`path`)
- * into out[ART_EMBED_SIDE^2], as the cover of `track`. Reads the headers
- * now (f stays open, the caller closes it). 1 = decoding, < 0 = JPG_ERR_*
- * (not a JPEG this decoder does). */
-int art_jpg_start(fs_file_t *f, const char *track, const char *path,
-                  uint32_t off, uint32_t len, uint16_t *out);
+/* Start decoding the JPEG at [off, off+len) of the open file `f` into
+ * out[ART_EMBED_SIDE^2], as the cover of `track`. Reads the headers now (f
+ * stays open, the caller closes it). 1 = decoding, < 0 = JPG_ERR_* (not a
+ * JPEG this decoder does). */
+int art_jpg_start(fs_file_t *f, const char *track, uint32_t off,
+                  uint32_t len, uint16_t *out);
 
 /* For a cover lookup of `track`: 1 = its thumbnail is complete in `out`,
  * 2 = it is being decoded, 0 = neither (any other decode is dropped). */
 int art_jpg_ready(const char *track);
 
-/* Drop the decode and the finished thumbnail (`out` is reused). */
+/* Drop the decode and the finished thumbnail (`out` is reused). A decode
+ * that was running logs "art: jpg rc 1": dropped unfinished. */
 void art_jpg_cancel(void);
 
 /* Called every AP loop pass: decodes for about `ms` milliseconds. 1 once a
