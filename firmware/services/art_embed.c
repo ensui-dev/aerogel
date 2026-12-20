@@ -5,7 +5,7 @@
  * The FLAC metadata is walked block by block; the first front-cover picture
  * (type 3) wins, else the first JPEG picture. The JPEG streams through
  * jpeg_small in sector-aligned reads; fs_read() already runs the audio pump
- * after every read, and the decoder yields once per MCU row as well.
+ * after every read, and the loop below pumps every 256 MCUs as well.
  */
 #include <string.h>
 
@@ -293,7 +293,11 @@ static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t le
         s.f = f;
         s.pos = off;
         s.left = len;
-        rc = jpg_decode_square(pic_read, &s, s_img, ART_EMBED_SIDE, pump);
+        rc = jpg_begin(pic_read, &s, s_img, ART_EMBED_SIDE);
+        while (rc == JPG_MORE) {
+            rc = jpg_step(256);
+            pump();
+        }
     }
     fs_close(f);
     s_ok = rc == JPG_OK;

@@ -13,6 +13,15 @@
  * interleaved DC-only scan (Ss = Se = 0, Ah = 0). DC alone is the image at
  * 1/8 scale (one sample per block), plenty for a cover thumbnail, and needs
  * no coefficient buffer; the AC refinement scans are never touched.
+ *
+ * Speed: a 3000x3000 cover decodes at 1/8 scale, so the IDCT is one
+ * multiply per block and nearly all the time goes into the entropy data,
+ * which must be read to its end. AC codes of up to 8 bits come from a
+ * 256-entry table (tables 0 and 1; the rest bit by bit from 9 bits on), the
+ * bits of AC values that the reduced IDCT does not use are dropped unread,
+ * MCU rows that no thumbnail row samples are skipped to the next restart
+ * marker when the stream has them, and decoding ends after the last sampled
+ * row.
  */
 #include <string.h>
 
@@ -29,6 +38,7 @@ typedef struct {
     uint16_t mincode[17];
     uint16_t valptr[17];
     uint8_t ok;
+    int8_t lk;                   /* J.look[] row (AC tables 0, 1), else -1 */
 } huff_t;
 
 typedef struct {
@@ -36,27 +46,32 @@ typedef struct {
     int pred;                    /* DC predictor                           */
 } comp_t;
 
-/* All decoder state in one struct: ~6.4 KiB, no heap, a small stack. On the
+/* All decoder state in one struct: ~7.5 KiB, no heap, a small stack. On the
  * AP30 it lives in the upper half of the shared work region, which the
- * metadata-only AP never uses (WORKBUF_UPPER_OFF): 6.5 KiB more for
- * aerogel.apx. */
+ * metadata-only AP never uses (WORKBUF_UPPER_OFF). It also carries a decode
+ * from one jpg_step() to the next. */
 typedef struct {
-    jpg_read_fn rd;
-    void *user;
-    uint8_t in[2048];
-    int pos, len, eof;
+    /* scalars first: the hot ones within the short load/store offsets */
     uint32_t bitbuf;
     int bitcnt;
+    int pos, len, eof;
     int marker_hit;              /* a marker ended the entropy data        */
     int marker;
-    uint16_t q[4][64];           /* zigzag order                           */
-    uint8_t q_ok[4];
-    huff_t dc[4], ac[4];
-    comp_t comp[3];
+    int n, side, mcux, mcuy, mw, mh, mx, my, mcu, dya, dyb, dxp, dyp, skip_end;
+    int hmax, vmax;
     int ncomp, width, height, ri;
+    uint16_t *out;               /* the scan in progress (jpg_step)        */
+    jpg_read_fn rd;
+    void *user;
     uint8_t got_sof, prog, al;
+    uint8_t q_ok[4];
+    comp_t comp[3];
     uint8_t cbuf[3][64];         /* one MCU at reduced scale, per component */
+    uint16_t q[4][64];           /* zigzag order                           */
+    huff_t dc[4], ac[4];
+    uint16_t look[2][256];       /* 8-bit lookahead: len << 8 | value, 0 = longer */
     uint16_t srcx[MAX_SIDE], srcy[MAX_SIDE];
+    uint8_t in[2048];
 } jpg_state_t;
 #ifdef BOARD_AP30
 #define J (*(jpg_state_t *)(void *)(workbuf_region + WORKBUF_UPPER_OFF))
@@ -131,12 +146,26 @@ static int ent_byte(void)
     return 0;
 }
 
+/* At least n (<= 24) bits in the buffer. A plain byte straight from the
+ * input buffer; markers, stuffing and refills through ent_byte(). */
+static void fill_more(int n)
+{
+    do {
+        uint32_t b;
+
+        if (!J.marker_hit && J.pos < J.len && J.in[J.pos] != 0xFF)
+            b = J.in[J.pos++];
+        else
+            b = (uint32_t)ent_byte();
+        J.bitbuf = (J.bitbuf << 8) | b;
+        J.bitcnt += 8;
+    } while (J.bitcnt < n);
+}
+#define fill(n) do { if (J.bitcnt < (n)) fill_more(n); } while (0)
+
 static int getbits(int n)
 {
-    while (J.bitcnt < n) {
-        J.bitbuf = (J.bitbuf << 8) | (uint32_t)ent_byte();
-        J.bitcnt += 8;
-    }
+    fill(n);
     J.bitcnt -= n;
     return (int)((J.bitbuf >> J.bitcnt) & ((1u << n) - 1u));
 }
@@ -148,14 +177,32 @@ static int extend(int v, int s)
 
 static int huff_decode(const huff_t *h)
 {
-    int code = 0, l;
+    int code, l;
 
-    for (l = 1; l <= 16; l++) {
-        code = (code << 1) | getbits(1);
-        if (code <= h->maxcode[l])
-            return h->vals[h->valptr[l] + code - h->mincode[l]];
+    fill(16);
+    code = (int)((J.bitbuf >> (J.bitcnt - 8)) & 0xFFu);
+    if (h->lk >= 0) {
+        unsigned e = J.look[h->lk][code];
+
+        if (e != 0u) {
+            J.bitcnt -= (int)(e >> 8);
+            return (int)(e & 0xFFu);
+        }
+        l = 9;                   /* no code of up to 8 bits matches */
+        code = (int)((J.bitbuf >> (J.bitcnt - 9)) & 0x1FFu);
+    } else {
+        l = 1;
+        code = (int)((J.bitbuf >> (J.bitcnt - 1)) & 1u);
     }
-    return -1;
+    for (;; l++) {
+        if (code <= h->maxcode[l]) {
+            J.bitcnt -= l;
+            return h->vals[h->valptr[l] + code - h->mincode[l]];
+        }
+        if (l == 16)
+            return -1;
+        code = (code << 1) | (int)((J.bitbuf >> (J.bitcnt - l - 1)) & 1u);
+    }
 }
 
 /* ---- segments ------------------------------------------------------------ */
@@ -230,6 +277,20 @@ static int seg_dht(void)
             h->maxcode[l] = counts[l] ? code - 1 : -1;
             code <<= 1;
         }
+        h->lk = -1;
+        if ((tc >> 4) && (tc & 0x0F) < 2) {
+            uint16_t *lt = J.look[tc & 1];
+
+            memset(lt, 0, sizeof J.look[0]);
+            for (l = 1; l <= 8; l++)
+                for (k = 0; k < counts[l]; k++) {
+                    int c = (h->mincode[l] + k) << (8 - l), e = c + (1 << (8 - l));
+
+                    while (c < e)
+                        lt[c++] = (uint16_t)(l << 8 | h->vals[h->valptr[l] + k]);
+                }
+            h->lk = (int8_t)(tc & 1);
+        }
         h->ok = 1;
         len -= 17 + total;
     }
@@ -281,7 +342,7 @@ static int decode_block(comp_t *c, int n, uint8_t *dst, int stride)
         return JPG_ERR_DATA;
     if (s)
         c->pred += extend(getbits(s), s);
-    f[0] = (c->pred << J.al) * q[0];
+    f[0] = c->pred * (1 << J.al) * q[0];
     for (k = J.prog ? 64 : 1; k < 64; ) {
         int rs = huff_decode(&J.ac[c->ta]), r, nat;
 
@@ -299,9 +360,13 @@ static int decode_block(comp_t *c, int n, uint8_t *dst, int stride)
         if (k > 63)
             return JPG_ERR_DATA;
         nat = k_natural[k];
-        v = extend(getbits(s), s);
-        if ((nat >> 3) < n && (nat & 7) < n)
+        if ((nat >> 3) < n && (nat & 7) < n) {
+            v = extend(getbits(s), s);
             f[(nat >> 3) * n + (nat & 7)] = v * q[k];
+        } else {
+            fill(s);             /* a value the reduced IDCT never uses */
+            J.bitcnt -= s;
+        }
         k++;
     }
     /* rows: tmp[v][x] = sum_u T[x][u] F[v][u] */
@@ -372,10 +437,26 @@ static uint16_t to565(int y, int cb, int cr)
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
-static int scan(uint16_t *out, int side, void (*yield)(void))
+/* Is any output row sampled from MCU row `row`? */
+static int row_used(int row)
 {
-    int ns = rd16(), i, j, n, hmax = 1, vmax = 1;
-    int mcux, mcuy, mw, mh, ws, hs, s, offx, offy, mx, my, mcu = 0, dyp = 0;
+    int lo = 0, hi = J.side;     /* first dy with srcy[dy] >= row * mh */
+
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+
+        if (J.srcy[mid] < row * J.mh)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < J.side && J.srcy[lo] < (row + 1) * J.mh;
+}
+
+/* SOS header and the scan's geometry; the MCUs follow in scan_mcus(). */
+static int scan_begin(void)
+{
+    int ns = rd16(), i, j, n, s, offx, offy, side = J.side;
 
     ns = rdbyte();
     if (ns != J.ncomp)
@@ -408,47 +489,80 @@ static int scan(uint16_t *out, int side, void (*yield)(void))
     if (J.ncomp == 1) {
         J.comp[0].h = J.comp[0].v = 1;      /* single component: no MCU groups */
     }
+    J.hmax = J.vmax = 1;
     for (i = 0; i < J.ncomp; i++) {
-        if (J.comp[i].h > hmax)
-            hmax = J.comp[i].h;
-        if (J.comp[i].v > vmax)
-            vmax = J.comp[i].v;
+        if (J.comp[i].h > J.hmax)
+            J.hmax = J.comp[i].h;
+        if (J.comp[i].v > J.vmax)
+            J.vmax = J.comp[i].v;
     }
 
     /* Scale: the smallest of 1/8, 1/4, 1/2 that still covers `side`. */
     s = J.width < J.height ? J.width : J.height;
     for (n = 1; !J.prog && n < 4 && (s * n) / 8 < side; n <<= 1)
         ;
-    ws = (J.width * n + 7) / 8;
-    hs = (J.height * n + 7) / 8;
-    s = ws < hs ? ws : hs;
-    offx = (ws - s) / 2;
-    offy = (hs - s) / 2;
+    J.n = n;
+    {
+        int ws = (J.width * n + 7) / 8, hs = (J.height * n + 7) / 8;
+
+        s = ws < hs ? ws : hs;
+        offx = (ws - s) / 2;
+        offy = (hs - s) / 2;
+    }
     for (i = 0; i < side; i++) {
         J.srcx[i] = (uint16_t)(offx + i * s / side);
         J.srcy[i] = (uint16_t)(offy + i * s / side);
     }
-    mw = hmax * n;
-    mh = vmax * n;
-    mcux = (J.width + 8 * hmax - 1) / (8 * hmax);
-    mcuy = (J.height + 8 * vmax - 1) / (8 * vmax);
+    J.mw = J.hmax * n;
+    J.mh = J.vmax * n;
+    J.mcux = (J.width + 8 * J.hmax - 1) / (8 * J.hmax);
+    J.mcuy = (J.height + 8 * J.vmax - 1) / (8 * J.vmax);
     J.bitcnt = 0;
     J.bitbuf = 0;
     J.marker_hit = 0;
+    return JPG_MORE;
+}
 
-    for (my = 0; my < mcuy; my++) {
-        int y0 = my * mh, dya = dyp, dyb, dxp = 0;
+/* Up to `count` MCUs. JPG_MORE = more to do, JPG_OK = done. */
+static int scan_mcus(int count)
+{
+    int i, n = J.n, side = J.side;
+    uint16_t *out = J.out;
 
-        while (dya < side && J.srcy[dya] < y0)
-            dya++;
-        dyb = dya;
-        while (dyb < side && J.srcy[dyb] < y0 + mh)
-            dyb++;
-        for (mx = 0; mx < mcux; mx++, mcu++) {
-            int x0 = mx * mw, dxe, dy, dx;
+    for (; count > 0; count--) {
+        int x0, dxe, dy, dx;
 
-            if (J.ri && mcu && mcu % J.ri == 0 && restart() != JPG_OK)
+        if (J.mx == 0) {                /* a new MCU row: its output rows */
+            int y0 = J.my * J.mh;
+
+            if (J.my >= J.mcuy || J.dyp >= side)
+                return JPG_OK;          /* after the last sampled row */
+            J.dya = J.dyp;
+            while (J.dya < side && J.srcy[J.dya] < y0)
+                J.dya++;
+            J.dyb = J.dya;
+            while (J.dyb < side && J.srcy[J.dyb] < y0 + J.mh)
+                J.dyb++;
+            J.dxp = 0;
+        }
+        if (J.ri && J.mcu % J.ri == 0) {
+            if (J.mcu && restart() != JPG_OK)
                 return JPG_ERR_DATA;
+            /* An interval that no output row samples: left unread, the
+             * next restart() finds the marker after it. Not the last one
+             * (no marker follows that). */
+            J.skip_end = J.mcu;
+            if (J.mcu + J.ri < J.mcux * J.mcuy) {
+                int r = J.mcu / J.mcux, last = (J.mcu + J.ri - 1) / J.mcux;
+
+                while (r <= last && !row_used(r))
+                    r++;
+                if (r > last)
+                    J.skip_end = J.mcu + J.ri;
+            }
+        }
+        x0 = J.mx * J.mw;
+        if (J.mcu >= J.skip_end) {
             for (i = 0; i < J.ncomp; i++) {
                 comp_t *c = &J.comp[i];
                 int stride = c->h * n, by, bx;
@@ -459,24 +573,24 @@ static int scan(uint16_t *out, int side, void (*yield)(void))
                                          stride) != JPG_OK)
                             return JPG_ERR_DATA;
             }
-            while (dxp < side && J.srcx[dxp] < x0)
-                dxp++;
-            dxe = dxp;
-            while (dxe < side && J.srcx[dxe] < x0 + mw)
+            while (J.dxp < side && J.srcx[J.dxp] < x0)
+                J.dxp++;
+            dxe = J.dxp;
+            while (dxe < side && J.srcx[dxe] < x0 + J.mw)
                 dxe++;
-            for (dy = dya; dy < dyb; dy++) {
-                int ly = J.srcy[dy] - y0;
+            for (dy = J.dya; dy < J.dyb; dy++) {
+                int ly = J.srcy[dy] - J.my * J.mh;
 
-                for (dx = dxp; dx < dxe; dx++) {
+                for (dx = J.dxp; dx < dxe; dx++) {
                     int lx = J.srcx[dx] - x0;
                     int yv = J.cbuf[0][ly * (J.comp[0].h * n) + lx];
 
                     if (J.ncomp == 3) {
                         const comp_t *b = &J.comp[1], *r = &J.comp[2];
-                        int cb = J.cbuf[1][(ly * b->v / vmax) * (b->h * n) +
-                                           lx * b->h / hmax];
-                        int cr = J.cbuf[2][(ly * r->v / vmax) * (r->h * n) +
-                                           lx * r->h / hmax];
+                        int cb = J.cbuf[1][(ly * b->v / J.vmax) * (b->h * n) +
+                                           lx * b->h / J.hmax];
+                        int cr = J.cbuf[2][(ly * r->v / J.vmax) * (r->h * n) +
+                                           lx * r->h / J.hmax];
 
                         out[dy * side + dx] = to565(yv, cb, cr);
                     } else {
@@ -484,21 +598,31 @@ static int scan(uint16_t *out, int side, void (*yield)(void))
                     }
                 }
             }
-            dxp = dxe;
+            J.dxp = dxe;
         }
-        dyp = dyb;
-        if (yield != 0)
-            yield();
+        J.mcu++;
+        if (++J.mx == J.mcux) {
+            J.mx = 0;
+            J.my++;
+            J.dyp = J.dyb;
+        }
     }
-    return JPG_OK;
+    return JPG_MORE;
 }
 
-static int decode(jpg_read_fn rd, void *user, uint16_t *out, int side,
-                  void (*yield)(void))
+int jpg_begin(jpg_read_fn rd, void *user, uint16_t *out, int side)
 {
+    if (rd == 0 || out == 0 || side < 1 || side > MAX_SIDE)
+        return JPG_ERR_ARG;
+#ifdef BOARD_AP30
+    _Static_assert(sizeof(jpg_state_t) <= WORKBUF_UPPER_BYTES,
+                   "jpeg state exceeds the work region's upper half");
+#endif
     memset(&J, 0, sizeof J);
     J.rd = rd;
     J.user = user;
+    J.out = out;
+    J.side = side;
     memset(out, 0, (size_t)side * (size_t)side * sizeof *out);
     for (;;) {
         int c = rdbyte(), r;
@@ -537,7 +661,7 @@ static int decode(jpg_read_fn rd, void *user, uint16_t *out, int side,
         case 0xDA:
             if (!J.got_sof)
                 return JPG_ERR_DATA;
-            return scan(out, side, yield);
+            return scan_begin();
         default:
             if (c >= 0xC2 && c <= 0xCF)     /* progressive, lossless, arith. */
                 return JPG_ERR_UNSUPPORTED;
@@ -553,17 +677,7 @@ static int decode(jpg_read_fn rd, void *user, uint16_t *out, int side,
     }
 }
 
-int jpg_decode_square(jpg_read_fn rd, void *user, uint16_t *out, int side,
-                      void (*yield)(void))
+int jpg_step(int mcus)
 {
-    int rc;
-
-    if (rd == 0 || out == 0 || side < 1 || side > MAX_SIDE)
-        return JPG_ERR_ARG;
-#ifdef BOARD_AP30
-    _Static_assert(sizeof(jpg_state_t) <= WORKBUF_UPPER_BYTES,
-                   "jpeg state exceeds the work region's upper half");
-#endif
-    rc = decode(rd, user, out, side, yield);
-    return rc;
+    return scan_mcus(mcus);
 }

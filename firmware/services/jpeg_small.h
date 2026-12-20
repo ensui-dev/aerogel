@@ -24,13 +24,18 @@
 #define JPG_ERR_DATA        -1   /* corrupt / truncated stream            */
 #define JPG_ERR_UNSUPPORTED -2   /* valid JPEG this decoder does not do   */
 #define JPG_ERR_ARG         -3
+#define JPG_MORE             1   /* jpg_begin / jpg_step: more to do      */
 
 /* Pull up to `n` bytes into `buf`; returns the count (0 = end of data). */
 typedef int (*jpg_read_fn)(void *user, uint8_t *buf, int n);
 
-/* Decode into out[side * side] (RGB565, rows top to bottom). `yield` (may be
- * NULL) runs once per MCU row so the caller can keep audio fed. */
-int jpg_decode_square(jpg_read_fn rd, void *user, uint16_t *out, int side,
-                      void (*yield)(void));
+/* Decode into out[side * side] (RGB565, rows top to bottom), in steps so the
+ * caller can do other work in between: jpg_begin() reads the headers up to
+ * the scan (JPG_MORE, or an error), then each jpg_step() decodes up to `mcus`
+ * MCUs (JPG_MORE, JPG_OK = out[] is complete, or an error). One decode at a
+ * time; jpg_begin() drops the last one. `rd` reads on from where the last
+ * call stopped; `out` must stay valid until the end. */
+int jpg_begin(jpg_read_fn rd, void *user, uint16_t *out, int side);
+int jpg_step(int mcus);
 
 #endif /* RECHORD_SERVICES_JPEG_SMALL_H */
