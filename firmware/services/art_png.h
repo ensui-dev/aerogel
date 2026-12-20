@@ -11,6 +11,16 @@
 
 #include <stdint.h>
 
+/* The cover cache, shared with JPEG covers (art_jpg.c, which stores its
+ * finished thumbnails there the way art_png.c does): ART_CACHE_SLOT_BYTES
+ * per slot, the 112x112 pixels, then { ART_CACHE_MAGIC, key }.
+ * art_png_probe(): 1 = `key` cached (pixels read into dst when dst !=
+ * NULL), 0 = not cached (*slot = where to store it), -1 = no cache file. */
+#define ART_CACHE_PATH       RECHORD_DIR "/ARTCACHE"
+#define ART_CACHE_MAGIC      0x31475041u
+#define ART_CACHE_SLOT_BYTES 25600u
+int art_png_probe(uint32_t key, uint32_t *slot, uint16_t *dst);
+
 /* The thumbnail of the PNG at [off, off+len) of `path` into `dst`: from the
  * cache, else decoded on Core B now (then cached). 0 = ok; < 0 = none yet
  * (a track is playing: art_png_pending() turns on and the decode happens

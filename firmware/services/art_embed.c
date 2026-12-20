@@ -245,8 +245,8 @@ static const char *s_track;     /* the track of art_embed_load()        */
 
 /* Decode [off, off+len) of an open file (`path`); closes it. A PNG goes to
  * the cover cache / Core B decoder (art_png.c, in aerogel.apx), a JPEG to
- * the decode in slices (art_jpg.c). 0 = shown now, 1 = decoding,
- * < 0 = none. */
+ * the cover cache or the decode in slices (art_jpg.c). 0 = shown now,
+ * 1 = decoding, < 0 = none. */
 static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t len)
 {
     int rc = JPG_ERR_DATA;
@@ -265,6 +265,7 @@ static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t le
         rc = art_jpg_start(f, s_track, off, len, s_img);
 #endif
     fs_close(f);
+    s_ok = rc == 0;                     /* from the cover cache */
     return rc;
 }
 

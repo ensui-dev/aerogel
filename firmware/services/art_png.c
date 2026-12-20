@@ -42,6 +42,13 @@ static uint32_t dir_hash(const char *path)
     return h;
 }
 
+static int probe(uint32_t key, uint32_t *slot, uint16_t *dst);
+
+int art_png_probe(uint32_t key, uint32_t *slot, uint16_t *dst)
+{
+    return probe(key, slot, dst);
+}
+
 static uint32_t key_of(const char *path, uint32_t len)
 {
     /* cover.png / folder.png come with len 0x7FFFFFFF (the whole file, see

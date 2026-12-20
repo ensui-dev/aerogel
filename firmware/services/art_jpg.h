@@ -17,8 +17,9 @@
 
 /* Start decoding the JPEG at [off, off+len) of the open file `f` into
  * out[ART_EMBED_SIDE^2], as the cover of `track`. Reads the headers now (f
- * stays open, the caller closes it). 1 = decoding, < 0 = JPG_ERR_* (not a
- * JPEG this decoder does). */
+ * stays open, the caller closes it). 0 = out[] is complete (from the cover
+ * cache, ARTCACHE, where every finished decode is stored), 1 = decoding,
+ * < 0 = JPG_ERR_* (not a JPEG this decoder does). */
 int art_jpg_start(fs_file_t *f, const char *track, uint32_t off,
                   uint32_t len, uint16_t *out);
 
