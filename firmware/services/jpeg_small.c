@@ -345,7 +345,41 @@ static int decode_block(comp_t *c, int n, uint8_t *dst, int stride)
     if (s)
         c->pred += extend(getbits(s), s);
     f[0] = c->pred * (1 << J.al) * q[0];
-    for (k = J.prog ? 64 : 1; k < 64; ) {
+    k = J.prog ? 64 : 1;
+    if (n == 1 && k == 1 && J.ac[c->ta].lk >= 0) {
+        /* 1/8 scale: every AC value is dropped unread. The same bits as
+         * the loop below, without its per-symbol call and position test. */
+        const huff_t *h = &J.ac[c->ta];
+        const uint16_t *lt = J.look[h->lk];
+
+        for (k = 1; k < 64; k++) {
+            int rs;
+            unsigned e;
+
+            fill(24);
+            e = lt[(J.bitbuf >> (J.bitcnt - 8)) & 0xFFu];
+            if (e != 0u) {
+                J.bitcnt -= (int)(e >> 8);
+                rs = (int)(e & 0xFFu);
+            } else if ((rs = huff_decode(h)) < 0) {
+                return JPG_ERR_DATA;
+            }
+            s = rs & 15;
+            if (s == 0) {
+                if (rs != 0xF0)
+                    break;               /* EOB */
+                k += 15;
+                continue;
+            }
+            k += rs >> 4;
+            if (k > 63)
+                return JPG_ERR_DATA;
+            fill(s);
+            J.bitcnt -= s;
+        }
+        k = 64;                          /* the IDCT below: DC only */
+    }
+    while (k < 64) {
         int rs = huff_decode(&J.ac[c->ta]), r, nat;
 
         if (rs < 0)
