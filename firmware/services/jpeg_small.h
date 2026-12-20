@@ -38,4 +38,9 @@ typedef int (*jpg_read_fn)(void *user, uint8_t *buf, int n);
 int jpg_begin(jpg_read_fn rd, void *user, uint16_t *out, int side);
 int jpg_step(int mcus);
 
+/* JPG_AUX_BYTES that live with the decoder's state and that it never
+ * touches (jpg_begin() leaves them too): the caller's, e.g. a file name. */
+#define JPG_AUX_BYTES 256
+char *jpg_aux(void);
+
 #endif /* RECHORD_SERVICES_JPEG_SMALL_H */

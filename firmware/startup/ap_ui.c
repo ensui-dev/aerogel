@@ -36,6 +36,7 @@
 #include "services/art_pack.h"
 #include "services/art_embed.h"
 #include "services/art_png.h"
+#include "services/art_jpg.h"
 #include "services/eq_profile.h"
 #include "services/output_mem.h"
 #include "services/bt_link.h"
@@ -3214,6 +3215,10 @@ void ap_ui_loop(void)
          * (Core B is free only then; a paused stream is rebuilt on resume). */
         if (apx_ok() && art_png_reload(player_get_state() == PLAYER_STOPPED ||
                                        player_get_state() == PLAYER_PAUSED))
+            s_art_dirty = 1;
+        /* JPEG covers: a slice of the decode the lookup below started; the
+         * screen and the keys never wait for it. Done: look it up again. */
+        if (apx_ok() && !s_screen_off && art_jpg_run(20u))
             s_art_dirty = 1;
 #endif
         if (s_art_dirty && !s_screen_off) {

@@ -3,9 +3,9 @@
  * decoded on the device to a 112x112 RGB565 thumbnail (see art_embed.h).
  *
  * The FLAC metadata is walked block by block; the first front-cover picture
- * (type 3) wins, else the first JPEG picture. The JPEG streams through
- * jpeg_small in sector-aligned reads; fs_read() already runs the audio pump
- * after every read, and the loop below pumps every 256 MCUs as well.
+ * (type 3) wins, else the first JPEG picture. A lookup only finds the
+ * picture and reads its JPEG headers; the decode runs in slices from the AP
+ * loop afterwards (art_jpg.c), so a track change never waits for it.
  */
 #include <string.h>
 
@@ -15,6 +15,7 @@
 #ifdef BOARD_AP30
 #include "../startup/apx.h"     /* AP30: the JPEG decoder runs from aerogel.apx */
 #include "art_png.h"            /* AP30: PNG covers (cache + Core B), apx too */
+#include "art_jpg.h"            /* AP30: JPEG covers decoded in slices */
 #define ART_JPG_READY() apx_ok()
 #else
 #define ART_JPG_READY() 1
@@ -23,39 +24,6 @@
 /* 4-byte aligned: the card reads/writes it in whole sectors (ARTCACHE). */
 static uint16_t s_img[ART_EMBED_SIDE * ART_EMBED_SIDE] __attribute__((aligned(4)));
 static int s_ok;
-
-typedef struct {
-    fs_file_t *f;
-    uint32_t pos;                /* file offset of the next read */
-    uint32_t left;               /* picture bytes still to hand out */
-} src_t;
-
-static int pic_read(void *user, uint8_t *buf, int n)
-{
-    src_t *s = (src_t *)user;
-    uint32_t want = (uint32_t)n;
-    uint32_t head = s->pos & 511u;
-    long got;
-
-    if (s->left == 0u)
-        return 0;
-    if (head != 0u && want > 512u - head)
-        want = 512u - head;      /* align once: the rest is multi-block */
-    if (want > s->left)
-        want = s->left;
-    got = fs_read(s->f, buf, want);
-    if (got <= 0)
-        return 0;
-    s->pos += (uint32_t)got;
-    s->left -= (uint32_t)got;
-    return (int)got;
-}
-
-static void pump(void)
-{
-    if (fs_pump != 0)
-        fs_pump();
-}
 
 static uint32_t be32(const uint8_t *p)
 {
@@ -273,11 +241,14 @@ static int has_ext(const char *path, const char *ext)
     return 1;
 }
 
+static const char *s_track;     /* the track of art_embed_load()        */
+
 /* Decode [off, off+len) of an open file (`path`); closes it. A PNG goes to
- * the cover cache / Core B decoder (art_png.c, in aerogel.apx). */
+ * the cover cache / Core B decoder (art_png.c, in aerogel.apx), a JPEG to
+ * the decode in slices (art_jpg.c). 0 = shown now, 1 = decoding,
+ * < 0 = none. */
 static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t len)
 {
-    src_t s;
     int rc = JPG_ERR_DATA;
 
     if (s_kind == ART_PIC_PNG) {
@@ -289,19 +260,12 @@ static int decode_from(fs_file_t *f, const char *path, uint32_t off, uint32_t le
         s_ok = rc == 0;
         return s_ok ? 0 : -1;
     }
-    if (ART_JPG_READY() && fs_seek(f, (long)off) == (long)off) {
-        s.f = f;
-        s.pos = off;
-        s.left = len;
-        rc = jpg_begin(pic_read, &s, s_img, ART_EMBED_SIDE);
-        while (rc == JPG_MORE) {
-            rc = jpg_step(256);
-            pump();
-        }
-    }
+#ifdef BOARD_AP30
+    if (ART_JPG_READY())
+        rc = art_jpg_start(f, s_track, path, off, len, s_img);
+#endif
     fs_close(f);
-    s_ok = rc == JPG_OK;
-    return s_ok ? 0 : rc;
+    return rc;
 }
 
 uint32_t art_embed_sig;
@@ -352,6 +316,9 @@ int art_embed_locate(const char *path, uint32_t *off, uint32_t *len)
 uint16_t *art_embed_buf(void)
 {
     s_ok = 0;                    /* the caller overwrites the shown cover */
+#ifdef BOARD_AP30
+    art_jpg_cancel();            /* and any decode into it */
+#endif
     return s_img;
 }
 
@@ -385,20 +352,30 @@ static int load_folder(const char *path)
         memcpy(p + d, k_names[i], n + 1);
         f = fs_open_read(p);
         s_kind = i >= 2u ? ART_PIC_PNG : ART_PIC_JPEG;
-        if (f != 0 && decode_from(f, p, 0, 0x7FFFFFFFu) == 0)
-            return 0;
+        if (f != 0 && decode_from(f, p, 0, 0x7FFFFFFFu) >= 0)
+            return s_ok ? 0 : 1;
     }
     return -1;
 }
 
 int art_embed_load(const char *path)
 {
+    int rc;
+
     s_ok = 0;
     if (path == 0)
         return -1;
-    if (load_embedded(path) == 0)
-        return 0;
-    return load_folder(path);
+#ifdef BOARD_AP30
+    /* A JPEG thumbnail decoded (or being decoded) for this very track. */
+    rc = ART_JPG_READY() ? art_jpg_ready(path) : 0;
+    if (rc != 0) {
+        s_ok = rc == 1;
+        return rc - 1;
+    }
+#endif
+    s_track = path;
+    rc = load_embedded(path);
+    return rc >= 0 ? (s_ok ? 0 : 1) : load_folder(path);
 }
 
 void art_embed_clear(void)

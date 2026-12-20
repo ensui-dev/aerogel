@@ -9,7 +9,9 @@
 
 #define ART_EMBED_SIDE 112
 
-/* Decode the embedded cover of `path`: 0 = ok, < 0 = none / unsupported. */
+/* Look up the cover of `path`: 0 = shown now (art_embed_pixels()), 1 = a
+ * JPEG being decoded in slices (art_jpg.h: art_jpg_run() says when it is
+ * done; look it up again then), < 0 = none / unsupported. */
 int art_embed_load(const char *path);
 void art_embed_clear(void);
 int art_embed_ok(void);

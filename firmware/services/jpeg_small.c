@@ -23,6 +23,7 @@
  * marker when the stream has them, and decoding ends after the last sampled
  * row.
  */
+#include <stddef.h>
 #include <string.h>
 
 #include "jpeg_small.h"
@@ -46,7 +47,7 @@ typedef struct {
     int pred;                    /* DC predictor                           */
 } comp_t;
 
-/* All decoder state in one struct: ~7.5 KiB, no heap, a small stack. On the
+/* All decoder state in one struct: ~7.7 KiB, no heap, a small stack. On the
  * AP30 it lives in the upper half of the shared work region, which the
  * metadata-only AP never uses (WORKBUF_UPPER_OFF). It also carries a decode
  * from one jpg_step() to the next. */
@@ -72,6 +73,7 @@ typedef struct {
     uint16_t look[2][256];       /* 8-bit lookahead: len << 8 | value, 0 = longer */
     uint16_t srcx[MAX_SIDE], srcy[MAX_SIDE];
     uint8_t in[2048];
+    char aux[JPG_AUX_BYTES];     /* the caller's, kept as long as J        */
 } jpg_state_t;
 #ifdef BOARD_AP30
 #define J (*(jpg_state_t *)(void *)(workbuf_region + WORKBUF_UPPER_OFF))
@@ -618,7 +620,7 @@ int jpg_begin(jpg_read_fn rd, void *user, uint16_t *out, int side)
     _Static_assert(sizeof(jpg_state_t) <= WORKBUF_UPPER_BYTES,
                    "jpeg state exceeds the work region's upper half");
 #endif
-    memset(&J, 0, sizeof J);
+    memset(&J, 0, offsetof(jpg_state_t, aux));
     J.rd = rd;
     J.user = user;
     J.out = out;
@@ -680,4 +682,9 @@ int jpg_begin(jpg_read_fn rd, void *user, uint16_t *out, int side)
 int jpg_step(int mcus)
 {
     return scan_mcus(mcus);
+}
+
+char *jpg_aux(void)
+{
+    return J.aux;
 }
