@@ -40,6 +40,7 @@ typedef struct {
     fs_target_loc_t loc;
     uint32_t key;
     uint16_t *out;
+    int again;                          /* the cache to be looked at again */
 } aux_t;
 #define AUX ((aux_t *)(void *)jpg_aux())
 #define LOC (&AUX->loc)
@@ -162,7 +163,11 @@ int art_jpg_start(fs_file_t *f, const char *track, uint32_t off,
         return rc < 0 ? rc : JPG_ERR_DATA;
     }
     fs_target_loc(f, LOC);
-    AUX->key = hit == 0 ? key : 0u;
+    /* -1: no cache file, or no read handle free for it (the track's own
+     * handle is held here; at a track change the player holds the others):
+     * the first slice looks again, with this one closed. */
+    AUX->key = key;
+    AUX->again = hit < 0;
     AUX->out = out;
     s_j.sig = sig_of(track);
     return 1;
@@ -199,6 +204,20 @@ int art_jpg_run(unsigned ms)
     if (loc->gen != fs_target_mount_gen) {
         art_jpg_cancel();               /* remounted: the lookup starts again */
         return 1;
+    }
+    if (AUX->again) {
+        uint32_t slot;
+        int hit = art_png_probe(AUX->key, &slot, AUX->out);
+
+        AUX->again = 0;
+        if (hit == 1) {                 /* decoded before after all */
+            end_log(2);
+            s_j.done = s_j.sig;
+            s_j.sig = 0;
+            return 1;
+        }
+        if (hit < 0)
+            AUX->key = 0u;              /* no cache file: nothing to store */
     }
     t0 = log_now_ms();
     s_f = fs_target_open_loc(loc);
