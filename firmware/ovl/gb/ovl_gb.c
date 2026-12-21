@@ -45,17 +45,21 @@
 #define PAGE_BYTES    (1u << PAGE_BITS)
 #define MAX_ROM_BYTES (8u * 1024u * 1024u) /* 8 MiB: largest MBC5 ROM */
 #define MAX_ROM_PAGES (MAX_ROM_BYTES >> PAGE_BITS)
+#define MAP_PAGES     4096u            /* 4 KiB direct map covers 0..4 MiB */
 #define FB_BYTES      ((uint32_t)OVL_GAME_W * (uint32_t)OVL_GAME_H * 2u)
-#define GB_PCM_FRAMES 1024u            /* 46 ms @ 22050 Hz stereo int16 */
+#define GB_PCM_FRAMES 2048u            /* 93 ms @ 22050 Hz stereo int16 */
+#define GB_PCM_TARGET 1536u            /* ~70 ms target fill */
 #define GB_PCM_BYTES  (GB_PCM_FRAMES * 4u)
 #define GB_PCM_BASE   (IPC_RING_BASE + FB_BYTES)
 #define GB_RING_BASE  (GB_PCM_BASE + GB_PCM_BYTES)
 #define GB_RING_AVAIL (IPC_RING_BYTES - FB_BYTES - GB_PCM_BYTES)
 #define GB_RING_SLOTS (GB_RING_AVAIL / PAGE_BYTES)
 #define GB_FILE2_SLOTS (IPC_FILE2_BYTES / PAGE_BYTES)
+#define GB_SH_BASE    (IPC_SHARED_BASE + 1024u)
+#define GB_SH_SLOTS   3u               /* unused tail of control block */
 #ifndef GB_OVL_SLOTS
 # if PAGE_BITS == 10u
-#  define GB_OVL_SLOTS 14u
+#  define GB_OVL_SLOTS 18u
 # elif PAGE_BITS == 11u
 #  define GB_OVL_SLOTS 12u
 # else
@@ -68,14 +72,19 @@
 #define GB_FILE_BASE  (IPC_FILE_BASE + L2_ALIGN)
 #define GB_FILE_AVAIL (IPC_FILE_BYTES - L2_ALIGN)
 #define GB_FILE_SLOTS (GB_FILE_AVAIL / PAGE_BYTES)
-#define GB_BASE_SLOTS (GB_OVL_SLOTS + GB_RING_SLOTS + GB_FILE2_SLOTS)
-#ifndef GB_SLOTS
-#define GB_SLOTS      (GB_BASE_SLOTS + GB_FILE_SLOTS)
-#endif
 #define CRAM_MAX      32768u
+#define GB_FIXED_SLOTS (GB_OVL_SLOTS + GB_RING_SLOTS + GB_FILE2_SLOTS + GB_SH_SLOTS)
+#define GB_MAX_SLOTS  (GB_FIXED_SLOTS + (CRAM_MAX >> PAGE_BITS) + GB_FILE_SLOTS)
 #define CTRL          ((volatile uint32_t *)IPC_SHARED_BASE)
 
-_Static_assert(GB_SLOTS > 0u && GB_SLOTS <= 255u, "s_map holds 1-based uint8_t slot");
+_Static_assert(GB_PCM_TARGET <= GB_PCM_FRAMES && GB_PCM_TARGET >= 768u,
+               "PCM target fill within ring");
+_Static_assert(IPC_SH_COUNT * 4u <= 1024u,
+               "CTRL block must stay below GB_SH_BASE");
+_Static_assert(GB_SH_BASE + GB_SH_SLOTS * PAGE_BYTES <= IPC_RING_BASE,
+               "L1 shared pool must fit below IPC_RING_BASE");
+_Static_assert(GB_MAX_SLOTS > 0u && GB_MAX_SLOTS <= 255u,
+               "s_map holds 1-based uint8_t slot");
 _Static_assert(FB_BYTES + GB_PCM_BYTES + GB_RING_SLOTS * PAGE_BYTES <= IPC_RING_BYTES,
                "RGB565 fb + PCM ring + L1 ring pool must fit in IPC_RING_BASE");
 _Static_assert(GB_FILE2_SLOTS * PAGE_BYTES <= IPC_FILE2_BYTES,
@@ -87,9 +96,9 @@ _Static_assert(L2_ALIGN + GB_FILE_SLOTS * PAGE_BYTES <= IPC_FILE_BYTES,
 
 /* Forward-declared hot cache state for OVL_GB_DIRECT_MEM inline accessors. */
 static uint8_t  s_bank0[16384];
-static uint8_t *s_slot_ptr[GB_SLOTS + 1];  /* 1-based; index 0 unused */
-static uint8_t  s_ref[GB_SLOTS + 1];       /* Clock second-chance bit */
-static uint8_t  s_map[MAX_ROM_PAGES];      /* 1-based slot index, 0 = miss */
+static uint8_t *s_slot_ptr[GB_MAX_SLOTS + 1];  /* 1-based; index 0 unused */
+static uint8_t  s_ref[GB_MAX_SLOTS + 1];       /* Clock second-chance bit */
+static uint8_t  s_map[MAP_PAGES];              /* 1-based slot index, 0 = miss */
 static uint8_t *s_cram_ptr;
 static uint32_t s_cram_size;
 static ovl_game_ctl_t *C;
@@ -106,7 +115,7 @@ static inline uint8_t ovl_rom_read_bank0(uint16_t addr)
 static inline uint8_t ovl_rom_read_bankN(uint32_t rom_addr)
 {
     uint32_t page = rom_addr >> PAGE_BITS;
-    if (__builtin_expect(page < MAX_ROM_PAGES, 1)) {
+    if (__builtin_expect(page < MAP_PAGES, 1)) {
         unsigned m = s_map[page];
         if (__builtin_expect(m != 0u, 1)) {
             s_ref[m] = 1u;
@@ -161,7 +170,7 @@ static uint16_t *const s_fb = (uint16_t *)IPC_RING_BASE;
 static int16_t  *const s_pcm = (int16_t *)GB_PCM_BASE;
 #else
 #define AP_L2_SLOTS 56u                /* mirror AP 112 KiB display_fb cache */
-static uint8_t  s_host_pool[GB_SLOTS][PAGE_BYTES];
+static uint8_t  s_host_pool[GB_MAX_SLOTS][PAGE_BYTES];
 static uint8_t  s_l2_data[AP_L2_SLOTS][L2_ALIGN];
 static uint32_t s_l2_tag[AP_L2_SLOTS];
 static uint16_t s_l2_len[AP_L2_SLOTS];
@@ -172,8 +181,9 @@ static int16_t  s_pcm_tmp[384 * 2];
 #endif
 static gb_apu_t s_apu;
 static uint32_t s_pcm_rem;
-static uint16_t s_slot_page[GB_SLOTS + 1]; /* 1-based ROM page tag */
+static uint16_t s_slot_page[GB_MAX_SLOTS + 1]; /* 1-based ROM page tag */
 static unsigned s_hand;
+static unsigned s_perm_slots;
 static unsigned s_active_slots;
 static int      s_l2_valid;
 static uint32_t s_l1_misses;
@@ -330,11 +340,24 @@ static int rom_fetch(uint32_t off, uint8_t *dst, uint32_t n)
 
 static uint8_t gb_rom_read_slow(uint32_t addr)
 {
+    uint32_t page;
+
     if (addr < sizeof s_bank0)
         return s_bank0[addr];
     if ((long)addr >= s_rom_size)
         return 0xFF;
-    return rom_miss(addr >> PAGE_BITS, addr);
+    page = addr >> PAGE_BITS;
+    if (page >= MAP_PAGES) {
+        unsigned i;
+
+        for (i = 1u; i <= s_active_slots; i++) {
+            if (s_slot_page[i] == page) {
+                s_ref[i] = 1u;
+                return s_slot_ptr[i][addr & (PAGE_BYTES - 1u)];
+            }
+        }
+    }
+    return rom_miss(page, addr);
 }
 
 static uint8_t rom_miss(uint32_t page, uint32_t addr)
@@ -352,7 +375,7 @@ static uint8_t rom_miss(uint32_t page, uint32_t addr)
             break;
         s_ref[s] = 0u;
     }
-    if (s_slot_page[s] != 0xFFFFu)
+    if (s_slot_page[s] != 0xFFFFu && s_slot_page[s] < MAP_PAGES)
         s_map[s_slot_page[s]] = 0;
     s_slot_page[s] = 0xFFFFu;
     slot = s_slot_ptr[s];
@@ -364,7 +387,8 @@ static uint8_t rom_miss(uint32_t page, uint32_t addr)
     }
     s_slot_page[s] = (uint16_t)page;
     s_ref[s] = 1u;
-    s_map[page] = (uint8_t)s;
+    if (page < MAP_PAGES)
+        s_map[page] = (uint8_t)s;
     s_l1_misses++;
     return slot[addr & (PAGE_BYTES - 1u)];
 }
@@ -380,6 +404,8 @@ static uint8_t gb_rom_read(struct gb_s *gb, const uint_fast32_t addr)
     if ((long)addr >= s_rom_size)
         return 0xFF;
     page = (uint32_t)addr >> PAGE_BITS;
+    if (page >= MAP_PAGES)
+        return gb_rom_read_slow((uint32_t)addr);
     m = s_map[page];
     if (m != 0) {
         s_ref[m] = 1u;
@@ -397,8 +423,9 @@ static uint16_t gb_rom_read_16bit(struct gb_s *gb, const uint_fast32_t addr)
                           ((uint16_t)s_bank0[a + 1u] << 8));
     if ((long)(a + 1u) < s_rom_size) {
         uint32_t off = a & (PAGE_BYTES - 1u);
-        if (off <= PAGE_BYTES - 2u) {
-            unsigned m = s_map[a >> PAGE_BITS];
+        uint32_t pg = a >> PAGE_BITS;
+        if (off <= PAGE_BYTES - 2u && pg < MAP_PAGES) {
+            unsigned m = s_map[pg];
             if (m != 0) {
                 const uint8_t *p = &s_slot_ptr[m][off];
                 s_ref[m] = 1u;
@@ -421,8 +448,9 @@ static uint32_t gb_rom_read_32bit(struct gb_s *gb, const uint_fast32_t addr)
                ((uint32_t)s_bank0[a + 3u] << 24);
     if ((long)(a + 3u) < s_rom_size) {
         uint32_t off = a & (PAGE_BYTES - 1u);
-        if (off <= PAGE_BYTES - 4u) {
-            unsigned m = s_map[a >> PAGE_BITS];
+        uint32_t pg = a >> PAGE_BITS;
+        if (off <= PAGE_BYTES - 4u && pg < MAP_PAGES) {
+            unsigned m = s_map[pg];
             if (m != 0) {
                 const uint8_t *p = &s_slot_ptr[m][off];
                 s_ref[m] = 1u;
@@ -558,13 +586,16 @@ static void invalidate_file_pool(void)
 {
     unsigned i;
 
-    for (i = GB_BASE_SLOTS + 1u; i <= GB_SLOTS; i++) {
+    for (i = s_perm_slots + 1u; i <= s_active_slots; i++) {
         if (s_slot_page[i] != 0xFFFFu) {
-            s_map[s_slot_page[i]] = 0u;
+            if (s_slot_page[i] < MAP_PAGES)
+                s_map[s_slot_page[i]] = 0u;
             s_slot_page[i] = 0xFFFFu;
         }
         s_ref[i] = 0u;
     }
+    if (s_hand > s_active_slots || s_hand == 0u)
+        s_hand = 1u;
     s_l2_valid = 0;
 }
 
@@ -579,6 +610,11 @@ static void run(void)
 #endif
 
     s_slot_ptr[0] = 0;
+    memset(s_map, 0, sizeof s_map);
+    for (i = 1u; i <= GB_MAX_SLOTS; i++) {
+        s_slot_page[i] = 0xFFFFu;
+        s_ref[i] = 0u;
+    }
 #ifndef OVL_HOST
     for (i = 0; i < GB_OVL_SLOTS; i++)
         s_slot_ptr[slot++] = s_ovl_pool[i];
@@ -586,21 +622,19 @@ static void run(void)
         s_slot_ptr[slot++] = (uint8_t *)(GB_RING_BASE + i * PAGE_BYTES);
     for (i = 0; i < GB_FILE2_SLOTS; i++)
         s_slot_ptr[slot++] = (uint8_t *)(IPC_FILE2_BASE + i * PAGE_BYTES);
-    for (i = 0; i < GB_FILE_SLOTS; i++)
-        s_slot_ptr[slot++] = (uint8_t *)(GB_FILE_BASE + i * PAGE_BYTES);
+    for (i = 0; i < GB_SH_SLOTS; i++)
+        s_slot_ptr[slot++] = (uint8_t *)(GB_SH_BASE + i * PAGE_BYTES);
+    s_perm_slots = slot - 1u;
 #else
-    for (i = 0; i < GB_SLOTS; i++)
+    for (i = 0; i < GB_MAX_SLOTS; i++)
         s_slot_ptr[slot++] = s_host_pool[i];
+    s_perm_slots = GB_FIXED_SLOTS;
 #endif
-    for (i = 1u; i <= GB_SLOTS; i++) {
-        s_slot_page[i] = 0xFFFFu;
-        s_ref[i] = 0u;
-    }
     s_cram_ptr = s_cram;
     s_hand = 1u;
     /* Pool 3 shares IPC_FILE_BASE tail: keep it inactive until C->go (after
      * game_ap.c switches bfs.c into 2 KiB page-cache mode). */
-    s_active_slots = GB_BASE_SLOTS;
+    s_active_slots = s_perm_slots;
     s_l1_misses = 0u;
     s_l2_valid = 0;
 #ifdef OVL_HOST
@@ -653,6 +687,23 @@ static void run(void)
         return;
     }
     s_cram_size = (uint32_t)ram;
+    {
+        /* Reclaim unused tail of s_st.cram (never saved/loaded) as L1 slots. */
+        uint32_t cram_used = (s_cram_size + PAGE_BYTES - 1u) & ~(PAGE_BYTES - 1u);
+        uint32_t cram_extra = (CRAM_MAX > cram_used)
+                                  ? ((CRAM_MAX - cram_used) >> PAGE_BITS) : 0u;
+#ifndef OVL_HOST
+        for (i = 0; i < cram_extra; i++)
+            s_slot_ptr[slot++] = s_cram + cram_used + i * PAGE_BYTES;
+        s_perm_slots = slot - 1u;
+        s_active_slots = s_perm_slots;
+        for (i = 0; i < GB_FILE_SLOTS; i++)
+            s_slot_ptr[slot++] = (uint8_t *)(GB_FILE_BASE + i * PAGE_BYTES);
+#else
+        s_perm_slots = GB_FIXED_SLOTS + cram_extra;
+        s_active_slots = s_perm_slots;
+#endif
+    }
     gb_apu_init(&s_apu);
     s_pcm_rem = 0u;
     gb_init_lcd(&s_gb, gb_line);
@@ -687,9 +738,13 @@ static void run(void)
         return;
     }
     /* AP has switched bfs.c to 2 KiB page-cache mode: discard stale boot
-     * streaming state and bring Pool 3 (30 KiB) online -> 82 KiB L1 total. */
+     * streaming state and bring the IPC_FILE_BASE tail pool (30 KiB) online. */
     s_l2_valid = 0;
-    s_active_slots = GB_SLOTS;
+#ifdef GB_SLOTS
+    s_active_slots = (GB_SLOTS <= GB_MAX_SLOTS) ? GB_SLOTS : GB_MAX_SLOTS;
+#else
+    s_active_slots = s_perm_slots + GB_FILE_SLOTS;
+#endif
     relink();
     C->state = GAME_ST_RUN;
 
@@ -750,7 +805,7 @@ static void run(void)
             if (C->pcm_rate != 0u) {
                 uint32_t wr, pos, first;
 
-                while ((C->pcm_wr - C->pcm_rd) > (GB_PCM_FRAMES - nf) &&
+                while ((C->pcm_wr - C->pcm_rd) > (GB_PCM_TARGET - nf) &&
                        !C->quit && !C->pause && C->pcm_rate != 0u)
                     idle_wait();
                 if (!C->quit && !C->pause && C->pcm_rate != 0u) {
@@ -787,9 +842,9 @@ static void run(void)
             if (s_gb.direct.frame_skip == 0) {
                 uint32_t fill = C->pcm_wr - C->pcm_rd;
 
-                if (fill >= 512u)
+                if (fill >= 768u)
                     skip_rem = 0u;
-                else if (fill >= 256u)
+                else if (fill >= 384u)
                     skip_rem = 1u;
                 else
                     skip_rem = 2u;
