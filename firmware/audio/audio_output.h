@@ -86,6 +86,11 @@ extern int g_ao_pdn_tries;
 void audio_output_unmute(void);
 /* Stop/track-change mute with the stock fixed ramp (not the user fade). */
 void audio_output_quick_mute(void);
+/* The play fade-in without blocking: begin() starts it (or unmutes when the
+ * fade is off), poll() from the main loop moves the level; 1 while fading.
+ * Any other volume write ends it. */
+void audio_output_fade_in_begin(unsigned long now_ms);
+int audio_output_fade_in_poll(unsigned long now_ms);
 
 /* BRNOMT-67: play/pause fade duration in milliseconds (0 = immediate).
  * The app seeds it from the `fade` setting at boot and on every change;

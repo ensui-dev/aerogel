@@ -958,9 +958,11 @@ int ipc_b_start(const ipc_b_track_t *track, int fade_in)
     rknano_i2s_attach(shared_pull, 0);  /* AP ISR drains the ring */
     rknano_i2s_kick();
     /* A user play/resume fades in (BRNOMT-67); a track change unmutes
-     * immediately so the first `fade_ms` of the new song is audible. */
+     * immediately so the first `fade_ms` of the new song is audible. The
+     * fade runs from the main loop (ipc_b_poll_state()): the start, and the
+     * screen waiting on it, do not wait for it. */
     if (fade_in)
-        audio_output_fade_in();
+        audio_output_fade_in_begin(log_now_ms());
     else
         audio_output_unmute();
     dac_delay_set_pump(0);
@@ -1146,6 +1148,7 @@ int ipc_b_poll_state(ipc_b_status_t *out)
 {
     if (g_state == IPC_B_STARTING)
         g_state = IPC_B_RUNNING;
+    (void)audio_output_fade_in_poll(log_now_ms());
 
     if (g_state == IPC_B_RUNNING && s_b_decodes && !g_paused)
         telemetry_tick();

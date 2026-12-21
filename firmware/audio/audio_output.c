@@ -668,6 +668,53 @@ void audio_output_fade_in(void)
     s_volume_atten = target;
 }
 
+/* Fade-in that does not block: the start returns at once and the main loop
+ * moves the level toward the user's, paced by the clock (the DAC's PCM_SZC
+ * soft ramp smooths each write). Any other volume write (wheel, pause, stop)
+ * ends it: the poll sees a level it did not write. */
+static uint8_t s_fadein_on, s_fadein_last;
+static unsigned long s_fadein_t0;
+
+void audio_output_fade_in_begin(unsigned long now_ms)
+{
+    if (!s_dac_ready)
+        return;
+    if (s_fade_ms <= 0) {
+        audio_output_unmute();
+        return;
+    }
+    s_fadein_t0 = now_ms;
+    s_fadein_last = s_volume_atten;
+    s_fadein_on = 1;
+}
+
+int audio_output_fade_in_poll(unsigned long now_ms)
+{
+    unsigned long el;
+    int to, v;
+
+    if (!s_fadein_on)
+        return 0;
+    if (!s_dac_ready || s_volume_atten != s_fadein_last) {
+        s_fadein_on = 0;
+        return 0;
+    }
+    to = ao_user_atten();
+    el = now_ms - s_fadein_t0;
+    v = (el >= (unsigned long)s_fade_ms) ? to :
+        0xFF - (int)((unsigned long)(0xFF - to) * el / (unsigned long)s_fade_ms);
+    if (v < to)
+        v = to;
+    if (v != s_volume_atten) {
+        dac_volume_set((uint8_t)v);
+        s_volume_atten = (uint8_t)v;
+        s_fadein_last = (uint8_t)v;
+    }
+    if (v == to)
+        s_fadein_on = 0;
+    return s_fadein_on;
+}
+
 /* Unmute without the user fade (track changes): write the target level
  * directly. PCM_SZC (0x090003 = 0xEC) soft-ramps the register step, the same
  * way the stock's fade-off path unmuted. */
