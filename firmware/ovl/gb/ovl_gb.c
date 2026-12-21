@@ -48,7 +48,7 @@
 #define MAP_PAGES     4096u            /* 4 KiB direct map covers 0..4 MiB */
 #define FB_BYTES      ((uint32_t)OVL_GAME_W * (uint32_t)OVL_GAME_H * 2u)
 #define GB_PCM_FRAMES 2048u            /* 93 ms @ 22050 Hz stereo int16 */
-#define GB_PCM_TARGET 1536u            /* ~70 ms target fill */
+#define GB_PCM_TARGET 1792u            /* ~81 ms target fill */
 #define GB_PCM_BYTES  (GB_PCM_FRAMES * 4u)
 #define GB_PCM_BASE   (IPC_RING_BASE + FB_BYTES)
 #define GB_RING_BASE  (GB_PCM_BASE + GB_PCM_BYTES)

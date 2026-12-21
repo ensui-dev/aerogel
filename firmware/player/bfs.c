@@ -63,8 +63,10 @@ static bfs_svc_t s_pre;                  /* pre-opened next track, or io=0 */
 static char      s_pre_path[BFS_PATH_MAX];
 static int       s_pre_valid;
 
-/* Optional demand-paged 2 KiB L2 cache backed by caller-owned idle RAM. */
-#define BFS_PC_PAGE 2048u
+/* Optional demand-paged 4 KiB L2 cache backed by caller-owned idle RAM.
+ * Serves Core B's 2 KiB sub-window (BFS_PC_WIN) so its file-ring tail stays free. */
+#define BFS_PC_PAGE 4096u
+#define BFS_PC_WIN  2048u
 static uint8_t  *s_pc_data;
 static uint32_t *s_pc_tag;
 static uint16_t *s_pc_len;
@@ -183,8 +185,8 @@ static void poll_svc(bfs_svc_t *s)
     if (s->io == 0)
         return;
 
-    /* Demand-paged L2 mode (game sessions): serve only the requested 2 KiB
-     * page from RAM/SD and skip 32 KiB background read-ahead. */
+    /* Demand-paged L2 mode (game sessions): read 4 KiB from SD per miss and
+     * serve the requested 2 KiB window to Core B, skipping 32 KiB read-ahead. */
     if (s == &s_cur && s_pc_slots > 0u) {
         uint32_t to, page_off, i, got = 0u;
         uint8_t *src = 0;
@@ -243,12 +245,20 @@ static void poll_svc(bfs_svc_t *s)
                 s_pc_ref[v] = 1u;
             }
         }
-        if (got > 0u)
-            copy_to_ring(ring_base, src, got);
-        CTRL[w[W_BASE]] = page_off;
-        CTRL[w[W_RD]] = 0u;
-        CTRL[w[W_WR]] = got;
-        CTRL[w[W_EOF]] = (got < BFS_PC_PAGE) ? 1u : 0u;
+        {
+            uint32_t sub_off = to & ~(BFS_PC_WIN - 1u);
+            uint32_t in_off = sub_off - page_off;
+            uint32_t send = (got > in_off) ? (got - in_off) : 0u;
+
+            if (send > BFS_PC_WIN)
+                send = BFS_PC_WIN;
+            if (send > 0u)
+                copy_to_ring(ring_base, src + in_off, send);
+            CTRL[w[W_BASE]] = sub_off;
+            CTRL[w[W_RD]] = 0u;
+            CTRL[w[W_WR]] = send;
+            CTRL[w[W_EOF]] = (got < BFS_PC_PAGE && in_off + send >= got) ? 1u : 0u;
+        }
         dmb();
         CTRL[w[W_SEEK_ACK]] = CTRL[w[W_SEEK_SEQ]];
         dmb();

@@ -285,7 +285,7 @@ static void draw(const void *fb, uint32_t fb_fmt)
                 panel_io_send_pixel(p3);
             }
         }
-        if ((y & 7) == 7)
+        if ((y & 3) == 3)
             bfs_poll();                 /* Core B may be waiting on a page */
         if ((y & 31) == 31 && s_keys_out)
             *s_keys_out = joy_of(key_scan());

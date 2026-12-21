@@ -502,8 +502,13 @@ static int game_audio_pull(uint32_t *left, uint32_t *right, void *user)
         rd = c->pcm_rd;
         wr = c->pcm_wr;
         if (rd == wr) {
-            *left = 0u;
-            *right = 0u;
+            int32_t fl = ((int32_t)s_game_prev_l * 15) / 16;
+            int32_t fr = ((int32_t)s_game_prev_r * 15) / 16;
+
+            s_game_prev_l = (int16_t)fl;
+            s_game_prev_r = (int16_t)fr;
+            *left = (uint32_t)(fl << 16);
+            *right = (uint32_t)(fr << 16);
             return 1;
         }
         p = (const volatile int16_t *)
