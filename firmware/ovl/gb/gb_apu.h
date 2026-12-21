@@ -379,7 +379,14 @@ static GB_APU_COLD void gb_apu_render(gb_apu_t *a, uint8_t *io, int16_t *out, ui
     uint32_t i;
 
     if (!a->power) {
-        memset(out, 0, frames * 2u * sizeof(int16_t));
+        a->hp_in_l = 0;
+        a->hp_in_r = 0;
+        for (i = 0u; i < frames; i++) {
+            a->hp_out_l = (a->hp_out_l * 253) >> 8;
+            a->hp_out_r = (a->hp_out_r * 253) >> 8;
+            out[i * 2u]      = (int16_t)a->hp_out_l;
+            out[i * 2u + 1u] = (int16_t)a->hp_out_r;
+        }
         return;
     }
 
@@ -435,8 +442,7 @@ static GB_APU_COLD void gb_apu_render(gb_apu_t *a, uint8_t *io, int16_t *out, ui
                 wb = io[0x30u + (a->ch3.pos >> 1)];
                 a->ch3.sample = (a->ch3.pos & 1u) ? (uint8_t)(wb & 0x0Fu) : (uint8_t)(wb >> 4);
             }
-            s3 = (int32_t)(a->ch3.sample >> wsh) * 2 - 15;
-            if (wsh == 4u) s3 = 0;
+            s3 = (wsh == 4u) ? 0 : (((int32_t)a->ch3.sample * 2 - 15) >> wsh);
         }
         if (a->ch4.on) {
             int32_t p = a->ch4.period ? (int32_t)a->ch4.period : 8;

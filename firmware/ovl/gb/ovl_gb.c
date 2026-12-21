@@ -779,31 +779,52 @@ static void run(void)
             finish(s_fail);
             return;
         }
+#ifndef OVL_HOST
+        if (C->pcm_rate != 0u) {
+            /* PCM ring wait is the sole real-time pacer: locks speed to the
+             * DAC crystal (zero drift) and keeps the 46 ms ring topped up for
+             * screen-transition page loads. Drive skip_rem from ring fill. */
+            if (s_gb.direct.frame_skip == 0) {
+                uint32_t fill = C->pcm_wr - C->pcm_rd;
+
+                if (fill >= 512u)
+                    skip_rem = 0u;
+                else if (fill >= 256u)
+                    skip_rem = 1u;
+                else
+                    skip_rem = 2u;
+            }
+            next = S->now();
+        } else {
+            /* Fallback cycle-counter pacing when audio output is inactive. */
+            next += FRAME_CYC;
+            late = S->now() - next;
+            if ((int32_t)late > (int32_t)(3u * FRAME_CYC))
+                next = S->now();
+            if (s_gb.direct.frame_skip == 0) {
+                int32_t l = (int32_t)late;
+
+                if (l <= (int32_t)(FRAME_CYC / 2u))
+                    skip_rem = 0u;
+                else if (l <= (int32_t)(2u * FRAME_CYC))
+                    skip_rem = 1u;
+                else if (l <= (int32_t)(3u * FRAME_CYC))
+                    skip_rem = 2u;
+                else
+                    skip_rem = 3u;
+            }
+            while ((int32_t)(S->now() - next) < 0 && !C->quit)
+                idle_wait();
+        }
+#else
         /* Real-time pacing; a run of slow frames (ROM page loads) does not
          * make the emulator race afterwards. */
         next += FRAME_CYC;
         late = S->now() - next;
         if ((int32_t)late > (int32_t)(3u * FRAME_CYC))
             next = S->now();
-#ifndef OVL_HOST
-        /* Adaptive multi-level LCD frame skip: keep CPU logic at 60 Hz while
-         * dropping LCD rendering to 30 / 20 / 15 FPS when behind schedule. */
-        if (s_gb.direct.frame_skip == 0) {
-            int32_t l = (int32_t)late;
-
-            if (l <= (int32_t)(FRAME_CYC / 2u))
-                skip_rem = 0u;
-            else if (l <= (int32_t)(2u * FRAME_CYC))
-                skip_rem = 1u;
-            else if (l <= (int32_t)(3u * FRAME_CYC))
-                skip_rem = 2u;
-            else
-                skip_rem = 3u;
-        }
-#endif
         while ((int32_t)(S->now() - next) < 0 && !C->quit)
             idle_wait();
-#ifdef OVL_HOST
         if (C->quit)
             break;
 #endif
