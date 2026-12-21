@@ -2,8 +2,9 @@
  * gb_apu.h -- Compact pure-integer 4-channel Game Boy / GBC APU synthesizer.
  *
  * Pure C99, zero floats, zero dynamic allocation, zero division in the inner
- * render loop. Generates stereo interleaved int16_t PCM at 22,050 Hz (native
- * CS43131 rate on AP30) with hardware-accurate NR52 channel-active flags.
+ * render loop. Generates stereo interleaved int16_t PCM at 22,050 Hz
+ * (upsampled 2x to 44,100 Hz on AP30's CS43198) with hardware-accurate NR52
+ * channel-active flags.
  *
  * Kept outside ovl_gb.c's checkpoint struct (s_st) so existing save states
  * remain compatible; gb_apu_sync() rebuilds live state from hram_io[0x10..0x3F].

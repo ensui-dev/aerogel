@@ -13,12 +13,13 @@
  *                  the panel, loads/saves <rom>.sav, serves the ROM file
  *                  through the A->B file ring like a music track.
  *
- * ROM: bank 0 (16 KiB) stays resident; the switchable banks are cached in
- * L1 pages across four RAM pools (OVL .bss, tail of IPC_RING_BASE after the
- * RGB565 framebuffer, idle IPC_FILE2_BASE, and -- once AP switches to 2 KiB
- * page-cache mode at C->go -- the 30 KiB tail of IPC_FILE_BASE) with Clock
- * (second-chance) replacement, backed by AP's 112 KiB L2 page cache.
- * No sound.
+ * ROM: bank 0 (16 KiB) stays resident; switchable banks are cached in 1 KiB
+ * L1 pages (78-110 KiB depending on cart RAM size) across OVL .bss, the
+ * IPC_RING_BASE tail, IPC_FILE2_BASE, unused IPC_SHARED_BASE tail, unused
+ * s_st.cram tail, and -- once AP switches to L2 page-cache mode at C->go --
+ * the 30 KiB tail of IPC_FILE_BASE, backed by AP's 112 KiB (28x4 KiB) L2.
+ * Sound: 4-channel integer GB/GBC APU (gb_apu.h) at 22,050 Hz stereo PCM,
+ * 2x linearly upsampled to 44,100 Hz on the AP's I2S TX ISR.
  */
 #include <stdint.h>
 #include <string.h>
