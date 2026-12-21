@@ -27,6 +27,10 @@ extern uint8_t *const gb_host_cram;
 uint8_t *gb_host_st(void);
 
 static FILE *s_f;
+static FILE *s_wav;
+static uint32_t s_wav_frames;
+static int32_t s_wav_peak;
+static double s_wav_sum_sq;
 static ovl_game_ctl_t s_ctl;
 #define MAX_PRESS 4096
 static long s_frames, s_press_at[MAX_PRESS];
@@ -49,6 +53,50 @@ static long h_size(void *c)
 }
 static void h_close(void *c) { (void)c; }
 static codec_io_t s_io = { 0, h_read, h_seek, h_tell, h_size, h_close };
+
+void gb_host_audio(const int16_t *pcm, uint32_t frames)
+{
+    uint32_t i;
+
+    if (!s_wav)
+        return;
+    fwrite(pcm, sizeof(int16_t) * 2u, frames, s_wav);
+    s_wav_frames += frames;
+    for (i = 0; i < frames * 2u; i++) {
+        int32_t v = pcm[i];
+        int32_t av = v < 0 ? -v : v;
+        if (av > s_wav_peak)
+            s_wav_peak = av;
+        s_wav_sum_sq += (double)v * (double)v;
+    }
+}
+
+static void wav_write_hdr(FILE *f, uint32_t rate, uint32_t frames)
+{
+    uint32_t data_bytes = frames * 4u;
+    uint32_t riff_size = 36u + data_bytes;
+    uint32_t byte_rate = rate * 4u;
+    uint8_t h[44];
+
+    memcpy(h + 0, "RIFF", 4);
+    h[4] = (uint8_t)riff_size; h[5] = (uint8_t)(riff_size >> 8);
+    h[6] = (uint8_t)(riff_size >> 16); h[7] = (uint8_t)(riff_size >> 24);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    h[16] = 16; h[17] = 0; h[18] = 0; h[19] = 0;
+    h[20] = 1; h[21] = 0; /* PCM */
+    h[22] = 2; h[23] = 0; /* stereo */
+    h[24] = (uint8_t)rate; h[25] = (uint8_t)(rate >> 8);
+    h[26] = (uint8_t)(rate >> 16); h[27] = (uint8_t)(rate >> 24);
+    h[28] = (uint8_t)byte_rate; h[29] = (uint8_t)(byte_rate >> 8);
+    h[30] = (uint8_t)(byte_rate >> 16); h[31] = (uint8_t)(byte_rate >> 24);
+    h[32] = 4; h[33] = 0; /* block align */
+    h[34] = 16; h[35] = 0; /* bits */
+    memcpy(h + 36, "data", 4);
+    h[40] = (uint8_t)data_bytes; h[41] = (uint8_t)(data_bytes >> 8);
+    h[42] = (uint8_t)(data_bytes >> 16); h[43] = (uint8_t)(data_bytes >> 24);
+    fseek(f, 0, SEEK_SET);
+    fwrite(h, 1, 44, f);
+}
 
 void gb_host_idle(void)
 {
@@ -137,11 +185,22 @@ int main(int argc, char **argv)
         } else
             add_press(argv[i]);
     }
+    if (getenv("WAV_OUT")) {
+        s_wav = fopen(getenv("WAV_OUT"), "wb");
+        if (s_wav)
+            wav_write_hdr(s_wav, 22050u, 0u);
+    }
     t0 = clock();
     gb_host_run(&s_ctl, &svc);
     printf("state %u error %u frames %u title '%s' cram %u misses %u fmt %u (%.2f s)\n",
            s_ctl.state, s_ctl.error, s_ctl.frame, s_ctl.title, s_ctl.cram_size,
            s_ctl.misses, s_ctl.fb_fmt, (double)(clock() - t0) / CLOCKS_PER_SEC);
+    if (s_wav) {
+        double rms = s_wav_frames ? __builtin_sqrt(s_wav_sum_sq / (double)(s_wav_frames * 2u)) : 0.0;
+        wav_write_hdr(s_wav, s_ctl.pcm_rate ? s_ctl.pcm_rate : 22050u, s_wav_frames);
+        fclose(s_wav);
+        printf("wav: frames %u peak %d rms %.1f\n", s_wav_frames, s_wav_peak, rms);
+    }
     if (getenv("SAV_OUT") && s_ctl.cram_size) {
         FILE *sf = fopen(getenv("SAV_OUT"), "wb");
 

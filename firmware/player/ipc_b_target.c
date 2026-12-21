@@ -27,6 +27,11 @@
 #include "ovl_abi.h"
 #include "fs.h"
 #include "rechord_files.h"
+#ifdef BOARD_AP30
+#include "drivers/wheel_ap30.h"
+#include "player.h"
+#include "vol_range.h"
+#endif
 
 #define CTRL ((volatile uint32_t *)IPC_SHARED_BASE)
 
@@ -470,6 +475,93 @@ static void publish_prescan(void)
 
 /* ---- Game Boy (player/ovl_abi.h OVL_ID_GB) -------------------------------- */
 static int s_game_on;                   /* a game owns Core B */
+static int s_game_audio_on;             /* CS43131 streaming game PCM */
+static uint32_t s_game_pcm_base;
+static uint32_t s_game_pcm_mask;
+
+static int game_audio_pull(uint32_t *left, uint32_t *right, void *user)
+{
+    ovl_game_ctl_t *c = (ovl_game_ctl_t *)OVL_GAME_CTL;
+    uint32_t rd, wr;
+
+    (void)user;
+    if (!s_game_audio_on || s_game_pcm_base == 0u) {
+        *left = 0u;
+        *right = 0u;
+        return 1;
+    }
+    rd = c->pcm_rd;
+    wr = c->pcm_wr;
+    if (rd == wr) {
+        *left = 0u;
+        *right = 0u;
+        return 1;
+    }
+    {
+        const volatile int16_t *p = (const volatile int16_t *)
+            (s_game_pcm_base + ((rd & s_game_pcm_mask) << 2));
+        *left = (uint32_t)((int32_t)p[0] << 16);
+        *right = (uint32_t)((int32_t)p[1] << 16);
+    }
+    c->pcm_rd = rd + 1u;
+    dmb();
+    return 1;
+}
+
+int ipc_b_game_audio_start(uint32_t pcm_base, uint32_t pcm_frames, uint32_t rate)
+{
+    ovl_game_ctl_t *c = (ovl_game_ctl_t *)OVL_GAME_CTL;
+    audio_format_t fmt;
+
+    if (s_game_audio_on)
+        return 0;
+    if (pcm_base == 0u || pcm_frames == 0u ||
+        (pcm_frames & (pcm_frames - 1u)) != 0u || rate == 0u)
+        return -1;
+    fmt.sample_rate = rate;
+    fmt.bits = 16;
+    fmt.channels = 2;
+    if (audio_output_configure(&fmt) != 0) {
+        c->pcm_rate = 0u;
+        dmb();
+        return -1;
+    }
+    s_game_pcm_base = pcm_base;
+    s_game_pcm_mask = pcm_frames - 1u;
+    c->pcm_rd = c->pcm_wr;
+    dmb();
+    s_game_audio_on = 1;
+    audio_output_start(0);
+    rknano_i2s_attach(game_audio_pull, 0);
+    rknano_i2s_kick();
+    audio_output_unmute();
+#ifdef BOARD_AP30
+    (void)wheel_take();
+#endif
+    return 0;
+}
+
+void ipc_b_game_audio_stop(void)
+{
+    if (!s_game_audio_on)
+        return;
+    rknano_i2s_detach();
+    audio_output_quick_mute();
+    audio_output_stop();
+    s_game_audio_on = 0;
+    s_game_pcm_base = 0u;
+}
+
+void ipc_b_game_audio_poll(void)
+{
+#ifdef BOARD_AP30
+    if (s_game_audio_on) {
+        int steps = wheel_take();
+        if (steps != 0)
+            (void)player_set_volume(vol_add(player_get_volume(), steps));
+    }
+#endif
+}
 
 int ipc_b_game_start(const char *rom)
 {
@@ -508,6 +600,7 @@ void ipc_b_game_stop(void)
     ovl_game_ctl_t *c = (ovl_game_ctl_t *)OVL_GAME_CTL;
     unsigned long t0 = log_now_ms();
 
+    ipc_b_game_audio_stop();
     c->quit = 1u;
     dmb();
     while (c->state != GAME_ST_DONE && c->state != GAME_ST_ERROR &&

@@ -25,6 +25,7 @@
 
 #include "ovl_abi.h"
 #include "ipc_shared.h"
+#include "gb_apu.h"
 
 #define ENABLE_SOUND            1
 #define ENABLE_LCD              1
@@ -45,13 +46,16 @@
 #define MAX_ROM_BYTES (8u * 1024u * 1024u) /* 8 MiB: largest MBC5 ROM */
 #define MAX_ROM_PAGES (MAX_ROM_BYTES >> PAGE_BITS)
 #define FB_BYTES      ((uint32_t)OVL_GAME_W * (uint32_t)OVL_GAME_H * 2u)
-#define GB_RING_BASE  (IPC_RING_BASE + FB_BYTES)
-#define GB_RING_AVAIL (IPC_RING_BYTES - FB_BYTES)
+#define GB_PCM_FRAMES 1024u            /* 46 ms @ 22050 Hz stereo int16 */
+#define GB_PCM_BYTES  (GB_PCM_FRAMES * 4u)
+#define GB_PCM_BASE   (IPC_RING_BASE + FB_BYTES)
+#define GB_RING_BASE  (GB_PCM_BASE + GB_PCM_BYTES)
+#define GB_RING_AVAIL (IPC_RING_BYTES - FB_BYTES - GB_PCM_BYTES)
 #define GB_RING_SLOTS (GB_RING_AVAIL / PAGE_BYTES)
 #define GB_FILE2_SLOTS (IPC_FILE2_BYTES / PAGE_BYTES)
 #ifndef GB_OVL_SLOTS
 # if PAGE_BITS == 10u
-#  define GB_OVL_SLOTS 17u
+#  define GB_OVL_SLOTS 14u
 # elif PAGE_BITS == 11u
 #  define GB_OVL_SLOTS 12u
 # else
@@ -72,8 +76,8 @@
 #define CTRL          ((volatile uint32_t *)IPC_SHARED_BASE)
 
 _Static_assert(GB_SLOTS > 0u && GB_SLOTS <= 255u, "s_map holds 1-based uint8_t slot");
-_Static_assert(FB_BYTES + GB_RING_SLOTS * PAGE_BYTES <= IPC_RING_BYTES,
-               "RGB565 fb + L1 ring pool must fit in IPC_RING_BASE");
+_Static_assert(FB_BYTES + GB_PCM_BYTES + GB_RING_SLOTS * PAGE_BYTES <= IPC_RING_BYTES,
+               "RGB565 fb + PCM ring + L1 ring pool must fit in IPC_RING_BASE");
 _Static_assert(GB_FILE2_SLOTS * PAGE_BYTES <= IPC_FILE2_BYTES,
                "L1 file2 pool must fit in IPC_FILE2_BASE");
 _Static_assert(L2_ALIGN >= 512u && (L2_ALIGN & (L2_ALIGN - 1u)) == 0u,
@@ -154,6 +158,7 @@ static struct {
 #ifndef OVL_HOST
 static uint8_t  s_ovl_pool[GB_OVL_SLOTS][PAGE_BYTES];
 static uint16_t *const s_fb = (uint16_t *)IPC_RING_BASE;
+static int16_t  *const s_pcm = (int16_t *)GB_PCM_BASE;
 #else
 #define AP_L2_SLOTS 56u                /* mirror AP 112 KiB display_fb cache */
 static uint8_t  s_host_pool[GB_SLOTS][PAGE_BYTES];
@@ -163,7 +168,10 @@ static uint16_t s_l2_len[AP_L2_SLOTS];
 static uint8_t  s_l2_ref[AP_L2_SLOTS];
 static uint32_t s_l2_hand;
 static __attribute__((aligned(4))) uint16_t s_fb[OVL_GAME_W * OVL_GAME_H];
+static int16_t  s_pcm_tmp[384 * 2];
 #endif
+static gb_apu_t s_apu;
+static uint32_t s_pcm_rem;
 static uint16_t s_slot_page[GB_SLOTS + 1]; /* 1-based ROM page tag */
 static unsigned s_hand;
 static unsigned s_active_slots;
@@ -174,48 +182,15 @@ static codec_io_t *s_io;
 static uint32_t s_fail;                /* GAME_ERR_* raised inside a frame */
 static const ovl_svc_t *S;
 
-/* ---- silent APU register stub -------------------------------------------- */
-/* Walnut-CGB's ENABLE_SOUND==0 fallback has two bugs: it indexes ortab by
- * (addr - 0xFF00) instead of (addr - 0xFF10), and it lets games write the
- * read-only channel-active bits 0..3 of NR52 (0xFF26). Games like Zelda:
- * Oracle of Seasons/Ages loop forever polling NR52 bit 2 after disabling
- * wave channel 3 (NR30 = 0). Back APU registers in s_gb.hram_io[0x10..0x3F]
- * (0 extra RAM, preserved in checkpoints) with hardware-accurate NR52. */
+/* ---- 4-channel integer GB/GBC APU (gb_apu.h) ----------------------------- */
 static uint8_t audio_read(const uint16_t addr)
 {
-    static const uint8_t ortab[48] = {
-        /* 0xFF10..0xFF14 (Ch1) */ 0x80, 0x3F, 0x00, 0xFF, 0xBF,
-        /* 0xFF15..0xFF19 (Ch2) */ 0xFF, 0x3F, 0x00, 0xFF, 0xBF,
-        /* 0xFF1A..0xFF1E (Ch3) */ 0x7F, 0xFF, 0x9F, 0xFF, 0xBF,
-        /* 0xFF1F..0xFF23 (Ch4) */ 0xFF, 0xFF, 0x00, 0x00, 0xBF,
-        /* 0xFF24..0xFF26 (Ctl) */ 0x00, 0x00, 0x70,
-        /* 0xFF27..0xFF2F (---) */ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-        /* 0xFF30..0xFF3F (Wav) */ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                                   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-    };
-
-    if (addr < 0xFF10u || addr > 0xFF3Fu)
-        return 0xFF;
-    if (addr == 0xFF26u)
-        return (uint8_t)((s_gb.hram_io[0x26] & 0x80u) | 0x70u);
-    return (uint8_t)(s_gb.hram_io[addr - 0xFF00u] | ortab[addr - 0xFF10u]);
+    return gb_apu_read(&s_apu, s_gb.hram_io, addr);
 }
 
 static void audio_write(const uint16_t addr, const uint8_t val)
 {
-    if (addr < 0xFF10u || addr > 0xFF3Fu)
-        return;
-    if (addr == 0xFF26u) {
-        if ((val & 0x80u) == 0) {
-            memset(&s_gb.hram_io[0x10], 0, 0x16u);
-            s_gb.hram_io[0x26] = 0x00;
-        } else {
-            s_gb.hram_io[0x26] = 0x80u;
-        }
-        return;
-    }
-    if (addr >= 0xFF30u || (s_gb.hram_io[0x26] & 0x80u) != 0)
-        s_gb.hram_io[addr - 0xFF00u] = val;
+    gb_apu_write(&s_apu, s_gb.hram_io, addr, val);
 }
 
 static inline void dmb(void)
@@ -541,6 +516,7 @@ static void finish(uint32_t err)
 
 #ifdef OVL_HOST
 void gb_host_idle(void);                  /* harness: plays the AP's part */
+void gb_host_audio(const int16_t *pcm, uint32_t frames);
 const uint16_t *const gb_host_fb16 = s_fb; /* ctl->fb is 32-bit */
 uint8_t *const gb_host_cram = s_cram;      /* ctl->cram is 32-bit */
 #endif
@@ -574,6 +550,7 @@ static void relink(void)
     s_gb.gb_serial_rx = 0;
     s_gb.gb_bootrom_read = 0;
     s_gb.display.lcd_draw_line = gb_line;
+    gb_apu_sync(&s_apu, s_gb.hram_io);
     C->restore = 0;
 }
 
@@ -676,6 +653,8 @@ static void run(void)
         return;
     }
     s_cram_size = (uint32_t)ram;
+    gb_apu_init(&s_apu);
+    s_pcm_rem = 0u;
     gb_init_lcd(&s_gb, gb_line);
     memset(title, 0, sizeof title);
     gb_get_rom_name(&s_gb, title);
@@ -687,6 +666,17 @@ static void run(void)
     C->cram_size = s_cram_size;
     C->st = (uint32_t)(uintptr_t)&s_st;
     C->st_size = (uint32_t)((uintptr_t)s_cram - (uintptr_t)&s_st) + s_cram_size;
+#ifndef OVL_HOST
+    C->pcm = (uint32_t)(uintptr_t)s_pcm;
+    C->pcm_frames = GB_PCM_FRAMES;
+    C->pcm_rate = GB_APU_RATE;
+#else
+    C->pcm = 0u;
+    C->pcm_frames = GB_PCM_FRAMES;
+    C->pcm_rate = GB_APU_RATE;
+#endif
+    C->pcm_wr = 0u;
+    C->pcm_rd = 0u;
     dmb();
     C->state = GAME_ST_READY;           /* AP: load the save, then go */
     dmb();
@@ -714,6 +704,7 @@ static void run(void)
             /* Pause menu turns page-cache mode off; drop Pool 3 before resume. */
             invalidate_file_pool();
             relink();                   /* a checkpoint may have been loaded */
+            C->pcm_wr = C->pcm_rd;
             C->state = GAME_ST_RUN;
 #ifndef OVL_HOST
             skip_rem = 0u;
@@ -725,6 +716,8 @@ static void run(void)
 
         if (C->reset) {
             gb_reset(&s_gb);
+            gb_apu_init(&s_apu);
+            s_pcm_rem = 0u;
             C->reset = 0;
         }
         s_gb.direct.joypad = (uint8_t)~C->keys;     /* active low */
@@ -744,6 +737,42 @@ static void run(void)
 #else
         gb_run_frame(&s_gb);
 #endif
+        /* Render stereo PCM for this GB frame (exact 59.7275 Hz lock). */
+        {
+            uint32_t nf;
+
+            s_pcm_rem += 70224u * GB_APU_RATE;
+            nf = s_pcm_rem / GB_APU_CLOCK;
+            s_pcm_rem -= nf * GB_APU_CLOCK;
+            if (nf > 384u)
+                nf = 384u;
+#ifndef OVL_HOST
+            if (C->pcm_rate != 0u) {
+                uint32_t wr, pos, first;
+
+                while ((C->pcm_wr - C->pcm_rd) > (GB_PCM_FRAMES - nf) &&
+                       !C->quit && !C->pause && C->pcm_rate != 0u)
+                    idle_wait();
+                if (!C->quit && !C->pause && C->pcm_rate != 0u) {
+                    wr = C->pcm_wr;
+                    pos = wr & (GB_PCM_FRAMES - 1u);
+                    first = GB_PCM_FRAMES - pos;
+                    if (first >= nf) {
+                        gb_apu_render(&s_apu, s_gb.hram_io, s_pcm + pos * 2u, nf);
+                    } else {
+                        gb_apu_render(&s_apu, s_gb.hram_io, s_pcm + pos * 2u, first);
+                        gb_apu_render(&s_apu, s_gb.hram_io, s_pcm, nf - first);
+                    }
+                    dmb();
+                    C->pcm_wr = wr + nf;
+                    dmb();
+                }
+            }
+#else
+            gb_apu_render(&s_apu, s_gb.hram_io, s_pcm_tmp, nf);
+            gb_host_audio(s_pcm_tmp, nf);
+#endif
+        }
         C->frame_cyc = S->now() - t0;
         C->frame++;
         if (s_fail) {

@@ -523,6 +523,7 @@ static void hold(ovl_game_ctl_t *c)
 {
     unsigned long t0 = log_now_ms();
 
+    ipc_b_game_audio_stop();
     c->keys = 0;
     c->pause = 1u;
     while (c->state == GAME_ST_RUN && log_now_ms() - t0 < 500UL)
@@ -643,6 +644,7 @@ void game_run(const char *rom)
     display_flush_rows(0, DISPLAY_H - 1);
     if (end != END_NOSAVE) {
         cache_on();
+        (void)ipc_b_game_audio_start(c->pcm, c->pcm_frames, c->pcm_rate);
         c->go = 1u;
     }
 
@@ -653,6 +655,7 @@ void game_run(const char *rom)
             int r;
 
             key_ms = now;
+            ipc_b_game_audio_poll();
             c->keys = joy_of(key_scan());
             if (usb_cable() != cable) {
                 /* Plugging in can also blip the Power line: the cable wins. */
@@ -704,6 +707,7 @@ void game_run(const char *rom)
             display_clear(COL_BG);
             display_flush_rows(0, DISPLAY_H - 1);
             cache_on();
+            (void)ipc_b_game_audio_start(c->pcm, c->pcm_frames, c->pcm_rate);
             shown = 0;                  /* repaint the picture at once */
             c->pause = 0;
             continue;

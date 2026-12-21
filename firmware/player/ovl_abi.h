@@ -153,6 +153,11 @@ typedef struct
     volatile uint32_t restore;          /* AP: 1 = st was loaded, resume it */
     volatile uint32_t reset;            /* AP: 1 = restart the cartridge    */
     volatile uint32_t fb_fmt;           /* B: GAME_FB_* (0=2-bit, 1=RGB565) */
+    volatile uint32_t pcm;              /* B: interleaved int16 stereo ring */
+    volatile uint32_t pcm_frames;       /* B: ring capacity in frames (pow2)*/
+    volatile uint32_t pcm_rate;         /* B: sample rate Hz (0 = silent)   */
+    volatile uint32_t pcm_wr;           /* B: monotonic frames written      */
+    volatile uint32_t pcm_rd;           /* AP: monotonic frames consumed    */
 } ovl_game_ctl_t;
 
 _Static_assert(sizeof(ovl_game_ctl_t) <= 256u,
