@@ -14,9 +14,10 @@
  *                  through the A->B file ring like a music track.
  *
  * ROM: bank 0 (16 KiB) stays resident; the switchable banks are cached in
- * L1 pages across three RAM pools (OVL .bss, tail of IPC_RING_BASE after the
- * RGB565 framebuffer, and idle IPC_FILE2_BASE) with Clock (second-chance)
- * replacement, backed by a zero-seek 32 KiB L2 window over IPC_FILE_BASE.
+ * L1 pages across four RAM pools (OVL .bss, tail of IPC_RING_BASE after the
+ * RGB565 framebuffer, idle IPC_FILE2_BASE, and -- once AP switches to 2 KiB
+ * page-cache mode at C->go -- the 30 KiB tail of IPC_FILE_BASE) with Clock
+ * (second-chance) replacement, backed by AP's 112 KiB L2 page cache.
  * No sound.
  */
 #include <stdint.h>
@@ -57,11 +58,15 @@
 #  define GB_OVL_SLOTS 6u
 # endif
 #endif
-#ifndef GB_SLOTS
-#define GB_SLOTS      (GB_OVL_SLOTS + GB_RING_SLOTS + GB_FILE2_SLOTS)
-#endif
 #ifndef L2_ALIGN
 #define L2_ALIGN      2048u            /* match AP bfs.c 2 KiB page cache */
+#endif
+#define GB_FILE_BASE  (IPC_FILE_BASE + L2_ALIGN)
+#define GB_FILE_AVAIL (IPC_FILE_BYTES - L2_ALIGN)
+#define GB_FILE_SLOTS (GB_FILE_AVAIL / PAGE_BYTES)
+#define GB_BASE_SLOTS (GB_OVL_SLOTS + GB_RING_SLOTS + GB_FILE2_SLOTS)
+#ifndef GB_SLOTS
+#define GB_SLOTS      (GB_BASE_SLOTS + GB_FILE_SLOTS)
 #endif
 #define CRAM_MAX      32768u
 #define CTRL          ((volatile uint32_t *)IPC_SHARED_BASE)
@@ -73,8 +78,8 @@ _Static_assert(GB_FILE2_SLOTS * PAGE_BYTES <= IPC_FILE2_BYTES,
                "L1 file2 pool must fit in IPC_FILE2_BASE");
 _Static_assert(L2_ALIGN >= 512u && (L2_ALIGN & (L2_ALIGN - 1u)) == 0u,
                "L2_ALIGN must be a power of two >= 512");
-_Static_assert(L2_ALIGN + 16384u <= IPC_FILE_BYTES,
-               "L2 window must fit max bank0 read after anchor alignment");
+_Static_assert(L2_ALIGN + GB_FILE_SLOTS * PAGE_BYTES <= IPC_FILE_BYTES,
+               "L2 transfer window + L1 file pool must fit in IPC_FILE_BASE");
 
 /* Forward-declared hot cache state for OVL_GB_DIRECT_MEM inline accessors. */
 static uint8_t  s_bank0[16384];
@@ -161,6 +166,7 @@ static __attribute__((aligned(4))) uint16_t s_fb[OVL_GAME_W * OVL_GAME_H];
 #endif
 static uint16_t s_slot_page[GB_SLOTS + 1]; /* 1-based ROM page tag */
 static unsigned s_hand;
+static unsigned s_active_slots;
 static int      s_l2_valid;
 static uint32_t s_l1_misses;
 static long     s_rom_size;
@@ -347,8 +353,6 @@ static int rom_fetch(uint32_t off, uint8_t *dst, uint32_t n)
 #endif
 }
 
-static uint8_t rom_miss(uint32_t page, uint32_t addr);
-
 static uint8_t gb_rom_read_slow(uint32_t addr)
 {
     if (addr < sizeof s_bank0)
@@ -368,7 +372,7 @@ static uint8_t rom_miss(uint32_t page, uint32_t addr)
      * streaming cutscene graphics cycle through unreferenced slots. */
     for (;;) {
         s = s_hand;
-        s_hand = (s >= GB_SLOTS) ? 1u : (s + 1u);
+        s_hand = (s >= s_active_slots) ? 1u : (s + 1u);
         if (s_ref[s] == 0u)
             break;
         s_ref[s] = 0u;
@@ -573,6 +577,20 @@ static void relink(void)
     C->restore = 0;
 }
 
+static void invalidate_file_pool(void)
+{
+    unsigned i;
+
+    for (i = GB_BASE_SLOTS + 1u; i <= GB_SLOTS; i++) {
+        if (s_slot_page[i] != 0xFFFFu) {
+            s_map[s_slot_page[i]] = 0u;
+            s_slot_page[i] = 0xFFFFu;
+        }
+        s_ref[i] = 0u;
+    }
+    s_l2_valid = 0;
+}
+
 static void run(void)
 {
     char title[17];
@@ -591,6 +609,8 @@ static void run(void)
         s_slot_ptr[slot++] = (uint8_t *)(GB_RING_BASE + i * PAGE_BYTES);
     for (i = 0; i < GB_FILE2_SLOTS; i++)
         s_slot_ptr[slot++] = (uint8_t *)(IPC_FILE2_BASE + i * PAGE_BYTES);
+    for (i = 0; i < GB_FILE_SLOTS; i++)
+        s_slot_ptr[slot++] = (uint8_t *)(GB_FILE_BASE + i * PAGE_BYTES);
 #else
     for (i = 0; i < GB_SLOTS; i++)
         s_slot_ptr[slot++] = s_host_pool[i];
@@ -601,6 +621,9 @@ static void run(void)
     }
     s_cram_ptr = s_cram;
     s_hand = 1u;
+    /* Pool 3 shares IPC_FILE_BASE tail: keep it inactive until C->go (after
+     * game_ap.c switches bfs.c into 2 KiB page-cache mode). */
+    s_active_slots = GB_BASE_SLOTS;
     s_l1_misses = 0u;
     s_l2_valid = 0;
 #ifdef OVL_HOST
@@ -673,6 +696,10 @@ static void run(void)
         finish(0);
         return;
     }
+    /* AP has switched bfs.c to 2 KiB page-cache mode: discard stale boot
+     * streaming state and bring Pool 3 (30 KiB) online -> 82 KiB L1 total. */
+    s_l2_valid = 0;
+    s_active_slots = GB_SLOTS;
     relink();
     C->state = GAME_ST_RUN;
 
@@ -684,6 +711,8 @@ static void run(void)
             C->state = GAME_ST_PAUSED;  /* between frames: s_st is stable */
             while (C->pause && !C->quit)
                 idle_wait();
+            /* Pause menu turns page-cache mode off; drop Pool 3 before resume. */
+            invalidate_file_pool();
             relink();                   /* a checkpoint may have been loaded */
             C->state = GAME_ST_RUN;
 #ifndef OVL_HOST
