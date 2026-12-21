@@ -791,11 +791,11 @@ static void run(void)
         if (s_gb.direct.frame_skip == 0) {
             int32_t l = (int32_t)late;
 
-            if (l <= 0)
+            if (l <= (int32_t)(FRAME_CYC / 2u))
                 skip_rem = 0u;
-            else if (l <= (int32_t)FRAME_CYC)
-                skip_rem = 1u;
             else if (l <= (int32_t)(2u * FRAME_CYC))
+                skip_rem = 1u;
+            else if (l <= (int32_t)(3u * FRAME_CYC))
                 skip_rem = 2u;
             else
                 skip_rem = 3u;

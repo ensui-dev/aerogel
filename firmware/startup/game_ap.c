@@ -42,6 +42,7 @@
 #include "player/bfs.h"
 #include "player/ovl_abi.h"
 #include "drivers/usb_msc.h"
+#include "vol_range.h"
 #include <stdio.h>
 #include "game_ap.h"
 
@@ -510,6 +511,21 @@ static int slot_pick(ovl_game_ctl_t *c)
     }
 }
 
+static void draw_vol_bar(int show)
+{
+    int y, x, fill = 0;
+
+    if (show)
+        fill = vol_pct_of(player_get_volume()) * DISPLAY_H / 100;
+    display_stream_begin(DISPLAY_W - 8, 0, DISPLAY_W - 3, DISPLAY_H - 1);
+    for (y = 0; y < DISPLAY_H; y++) {
+        uint16_t col = !show ? COL_BG : (y >= DISPLAY_H - fill ? COL_ACC : 0x2104u);
+
+        for (x = 0; x < 6; x++)
+            panel_io_send_pixel(col);
+    }
+}
+
 static void cache_on(void)
 {
     uint32_t bytes;
@@ -558,7 +574,7 @@ void game_run(const char *rom)
     ovl_game_ctl_t *c = (ovl_game_ctl_t *)OVL_GAME_CTL;
     char sav[32], title[20];
     const char *name;
-    unsigned long t0, now, key_ms = 0, gen_ms = 0;
+    unsigned long t0, now, key_ms = 0, gen_ms = 0, vol_ms = 0;
     uint32_t shown = 0, saved_gen = 0, seen_gen = 0, base_s = 0, base_f = 0;
     int rc, has_sav = 0, end = END_QUIT, save_failed = 0, cable;
     long secs;
@@ -655,7 +671,13 @@ void game_run(const char *rom)
             int r;
 
             key_ms = now;
-            ipc_b_game_audio_poll();
+            if (ipc_b_game_audio_poll()) {
+                draw_vol_bar(1);
+                vol_ms = now ? now : 1UL;
+            } else if (vol_ms && now - vol_ms >= 1500UL) {
+                draw_vol_bar(0);
+                vol_ms = 0;
+            }
             c->keys = joy_of(key_scan());
             if (usb_cable() != cable) {
                 /* Plugging in can also blip the Power line: the cable wins. */
@@ -708,6 +730,7 @@ void game_run(const char *rom)
             display_flush_rows(0, DISPLAY_H - 1);
             cache_on();
             (void)ipc_b_game_audio_start(c->pcm, c->pcm_frames, c->pcm_rate);
+            vol_ms = 0;
             shown = 0;                  /* repaint the picture at once */
             c->pause = 0;
             continue;
