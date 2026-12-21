@@ -36,14 +36,6 @@
 #ifndef GB_DUALFETCH
 #define GB_DUALFETCH            0
 #endif
-struct gb_s; /* forward-decl so walnut_cgb.h prototypes at line 81 bind file scope */
-static uint8_t audio_read(const uint16_t addr);
-static void audio_write(const uint16_t addr, const uint8_t val);
-#include "walnut_cgb/walnut_cgb.h"
-
-#if WALNUT_GB_RGB565_BIGENDIAN != 0
-#error "AP30 panel expects little-endian host-order RGB565 pixels"
-#endif
 
 #ifndef PAGE_BITS
 #define PAGE_BITS     10u              /* 1 KiB L1 pages (won Zelda seek sweep) */
@@ -69,7 +61,7 @@ static void audio_write(const uint16_t addr, const uint8_t val);
 #define GB_SLOTS      (GB_OVL_SLOTS + GB_RING_SLOTS + GB_FILE2_SLOTS)
 #endif
 #ifndef L2_ALIGN
-#define L2_ALIGN      16384u           /* align 32 KiB L2 window to 16 KiB GB bank */
+#define L2_ALIGN      2048u            /* match AP bfs.c 2 KiB page cache */
 #endif
 #define CRAM_MAX      32768u
 #define CTRL          ((volatile uint32_t *)IPC_SHARED_BASE)
@@ -83,6 +75,61 @@ _Static_assert(L2_ALIGN >= 512u && (L2_ALIGN & (L2_ALIGN - 1u)) == 0u,
                "L2_ALIGN must be a power of two >= 512");
 _Static_assert(L2_ALIGN + 16384u <= IPC_FILE_BYTES,
                "L2 window must fit max bank0 read after anchor alignment");
+
+/* Forward-declared hot cache state for OVL_GB_DIRECT_MEM inline accessors. */
+static uint8_t  s_bank0[16384];
+static uint8_t *s_slot_ptr[GB_SLOTS + 1];  /* 1-based; index 0 unused */
+static uint8_t  s_ref[GB_SLOTS + 1];       /* Clock second-chance bit */
+static uint8_t  s_map[MAX_ROM_PAGES];      /* 1-based slot index, 0 = miss */
+static uint8_t *s_cram_ptr;
+static uint32_t s_cram_size;
+static ovl_game_ctl_t *C;
+
+static uint8_t rom_miss(uint32_t page, uint32_t addr);
+
+static uint8_t gb_rom_read_slow(uint32_t addr);
+
+static inline uint8_t ovl_rom_read_bank0(uint16_t addr)
+{
+    return s_bank0[addr];
+}
+
+static inline uint8_t ovl_rom_read_bankN(uint32_t rom_addr)
+{
+    uint32_t page = rom_addr >> PAGE_BITS;
+    if (__builtin_expect(page < MAX_ROM_PAGES, 1)) {
+        unsigned m = s_map[page];
+        if (__builtin_expect(m != 0u, 1)) {
+            s_ref[m] = 1u;
+            return s_slot_ptr[m][rom_addr & (PAGE_BYTES - 1u)];
+        }
+    }
+    return gb_rom_read_slow(rom_addr);
+}
+
+static inline uint8_t ovl_cram_read(uint32_t addr)
+{
+    return addr < s_cram_size ? s_cram_ptr[addr] : 0xFF;
+}
+
+static inline void ovl_cram_write(uint32_t addr, uint8_t val)
+{
+    if (addr < s_cram_size && s_cram_ptr[addr] != val) {
+        s_cram_ptr[addr] = val;
+        C->cram_gen++;
+    }
+}
+
+#define OVL_GB_DIRECT_MEM 1
+struct gb_s; /* forward-decl so walnut_cgb.h prototypes at line 81 bind file scope */
+static uint8_t audio_read(const uint16_t addr);
+static void audio_write(const uint16_t addr, const uint8_t val);
+#include "walnut_cgb/walnut_cgb.h"
+
+#if WALNUT_GB_RGB565_BIGENDIAN != 0
+#error "AP30 panel expects little-endian host-order RGB565 pixels"
+#endif
+
 /* One DMG/CGB frame: 70224 clocks at 4.194304 MHz = 16.742 ms, in Core B
  * cycles at 200 MHz (bb_telem.h BT_PERIOD = 1 ms). */
 #define FRAME_CYC     3348540u
@@ -99,29 +146,26 @@ static struct {
 } s_st;
 #define s_gb   s_st.gb
 #define s_cram s_st.cram
-static uint8_t  s_bank0[16384];
 #ifndef OVL_HOST
 static uint8_t  s_ovl_pool[GB_OVL_SLOTS][PAGE_BYTES];
 static uint16_t *const s_fb = (uint16_t *)IPC_RING_BASE;
 #else
+#define AP_L2_SLOTS 56u                /* mirror AP 112 KiB display_fb cache */
 static uint8_t  s_host_pool[GB_SLOTS][PAGE_BYTES];
-static uint8_t  s_l2_buf[IPC_FILE_BYTES];
-static uint32_t s_l2_base;
-static uint32_t s_l2_len;
+static uint8_t  s_l2_data[AP_L2_SLOTS][L2_ALIGN];
+static uint32_t s_l2_tag[AP_L2_SLOTS];
+static uint16_t s_l2_len[AP_L2_SLOTS];
+static uint8_t  s_l2_ref[AP_L2_SLOTS];
+static uint32_t s_l2_hand;
 static __attribute__((aligned(4))) uint16_t s_fb[OVL_GAME_W * OVL_GAME_H];
 #endif
-static uint8_t *s_slot_ptr[GB_SLOTS + 1];  /* 1-based; index 0 unused */
 static uint16_t s_slot_page[GB_SLOTS + 1]; /* 1-based ROM page tag */
-static uint8_t  s_ref[GB_SLOTS + 1];       /* Clock second-chance bit */
-static uint8_t  s_map[MAX_ROM_PAGES];      /* 1-based slot index, 0 = miss */
 static unsigned s_hand;
 static int      s_l2_valid;
 static uint32_t s_l1_misses;
-static uint32_t s_cram_size;
 static long     s_rom_size;
 static codec_io_t *s_io;
 static uint32_t s_fail;                /* GAME_ERR_* raised inside a frame */
-static ovl_game_ctl_t *C;
 static const ovl_svc_t *S;
 
 /* ---- silent APU register stub -------------------------------------------- */
@@ -220,12 +264,14 @@ static int rom_fetch(uint32_t off, uint8_t *dst, uint32_t n)
 #ifndef OVL_HOST
     uint32_t base = CTRL[IPC_F_BASE];
     uint32_t rd = CTRL[IPC_F_RD];
+    uint32_t wr = CTRL[IPC_F_WR];
     uint32_t lo = base + rd;
+    uint32_t hi = base + wr;
     uint32_t need_wr, spins;
 
-    /* Never call s_io->read(): keeping CTRL[IPC_F_RD] at 0 prevents the AP
-     * from overwriting the active 32 KiB L2 window in IPC_FILE_BASE. */
-    if (!(s_l2_valid && off >= lo && (off - lo) + n <= IPC_FILE_BYTES)) {
+    /* Never call s_io->read(): keeping CTRL[IPC_F_RD] at 0 keeps the active
+     * ring window intact (2 KiB AP page cache or boot stream). */
+    if (!(s_l2_valid && off >= lo && (off + n) <= hi)) {
         uint32_t anchor = off & ~(L2_ALIGN - 1u);
 
         if (s_io->seek(s_io->ctx, (long)anchor) != (long)anchor)
@@ -248,35 +294,68 @@ static int rom_fetch(uint32_t off, uint8_t *dst, uint32_t n)
     copy_from_ring(dst, (off - base) & IPC_FILE_MASK, n);
     return 0;
 #else
-    /* Mirror the target 32 KiB L2 window so gb_host.exe reports real seeks. */
-    if (!(s_l2_valid && off >= s_l2_base &&
-          (off - s_l2_base) + n <= s_l2_len)) {
-        uint32_t anchor = off & ~(L2_ALIGN - 1u);
-        uint32_t want = IPC_FILE_BYTES;
-        uint32_t got = 0;
+    /* Mirror the AP's 112 KiB (56 x 2 KiB) Clock page cache so gb_host.exe
+     * reports real cold SD reads in C->misses. */
+    uint32_t anchor = off & ~(L2_ALIGN - 1u);
+    uint32_t in_off = off - anchor;
+    uint32_t i, got = 0u;
+    uint8_t *src = 0;
 
+    if (in_off + n > L2_ALIGN)
+        return -1;
+    for (i = 0u; i < AP_L2_SLOTS; i++) {
+        if (s_l2_tag[i] == anchor) {
+            s_l2_ref[i] = 1u;
+            got = s_l2_len[i];
+            src = s_l2_data[i];
+            break;
+        }
+    }
+    if (src == 0) {
+        uint32_t v = s_l2_hand;
+        uint32_t want = L2_ALIGN;
+
+        while (s_l2_ref[v] != 0u) {
+            s_l2_ref[v] = 0u;
+            v++;
+            if (v >= AP_L2_SLOTS)
+                v = 0u;
+        }
+        s_l2_hand = (v + 1u >= AP_L2_SLOTS) ? 0u : (v + 1u);
+        src = s_l2_data[v];
         if ((long)(anchor + want) > s_rom_size)
             want = (uint32_t)(s_rom_size - (long)anchor);
         if (s_io->seek(s_io->ctx, (long)anchor) != (long)anchor)
             return -1;
         while (got < want) {
-            long r = s_io->read(s_io->ctx, s_l2_buf + got, (long)(want - got));
+            long r = s_io->read(s_io->ctx, src + got, (long)(want - got));
             if (r <= 0)
                 break;
             got += (uint32_t)r;
         }
-        if (got == 0)
+        if (got == 0u)
             return -1;
-        s_l2_base = anchor;
-        s_l2_len = got;
-        s_l2_valid = 1;
+        s_l2_tag[v] = anchor;
+        s_l2_len[v] = (uint16_t)got;
+        s_l2_ref[v] = 1u;
         C->misses++;
     }
-    if ((off - s_l2_base) + n > s_l2_len)
+    if (in_off + n > got)
         return -1;
-    memcpy(dst, s_l2_buf + (off - s_l2_base), n);
+    memcpy(dst, src + in_off, n);
     return 0;
 #endif
+}
+
+static uint8_t rom_miss(uint32_t page, uint32_t addr);
+
+static uint8_t gb_rom_read_slow(uint32_t addr)
+{
+    if (addr < sizeof s_bank0)
+        return s_bank0[addr];
+    if ((long)addr >= s_rom_size)
+        return 0xFF;
+    return rom_miss(addr >> PAGE_BITS, addr);
 }
 
 static uint8_t rom_miss(uint32_t page, uint32_t addr)
@@ -520,9 +599,18 @@ static void run(void)
         s_slot_page[i] = 0xFFFFu;
         s_ref[i] = 0u;
     }
+    s_cram_ptr = s_cram;
     s_hand = 1u;
     s_l1_misses = 0u;
     s_l2_valid = 0;
+#ifdef OVL_HOST
+    for (i = 0u; i < AP_L2_SLOTS; i++) {
+        s_l2_tag[i] = 0xFFFFFFFFu;
+        s_l2_len[i] = 0u;
+        s_l2_ref[i] = 0u;
+    }
+    s_l2_hand = 0u;
+#endif
     s_io = S->io_open();
     if (s_io == 0) {
         finish(GAME_ERR_ROM);
@@ -535,11 +623,25 @@ static void run(void)
     if (CTRL[IPC_F_BASE] == 0u && CTRL[IPC_F_RD] == 0u)
         s_l2_valid = 1;
 #endif
-    if (s_rom_size < 0x150 || s_rom_size > (long)MAX_ROM_PAGES * (long)PAGE_BYTES ||
-        rom_fetch(0, s_bank0, s_rom_size < (long)sizeof s_bank0
-                                  ? (uint32_t)s_rom_size : (uint32_t)sizeof s_bank0) != 0) {
+    if (s_rom_size < 0x150 || s_rom_size > (long)MAX_ROM_PAGES * (long)PAGE_BYTES) {
         finish(GAME_ERR_ROM);
         return;
+    }
+    {
+        uint32_t want = s_rom_size < (long)sizeof s_bank0
+                            ? (uint32_t)s_rom_size : (uint32_t)sizeof s_bank0;
+        uint32_t pos = 0u;
+
+        while (pos < want) {
+            uint32_t chunk = want - pos;
+            if (chunk > L2_ALIGN)
+                chunk = L2_ALIGN;
+            if (rom_fetch(pos, s_bank0 + pos, chunk) != 0) {
+                finish(GAME_ERR_ROM);
+                return;
+            }
+            pos += chunk;
+        }
     }
     if (gb_init(&s_gb, gb_rom_read, gb_rom_read_16bit, gb_rom_read_32bit,
                 gb_cram_read, gb_cram_write, gb_err, 0) != GB_INIT_NO_ERROR) {

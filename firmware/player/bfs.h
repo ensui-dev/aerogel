@@ -54,6 +54,12 @@ const char *bfs_preopen_path(void);
 /* Millisecond clock for the telemetry below (NULL = off; host tests). */
 void bfs_set_clock(unsigned long (*ms)(void));
 
+/* Enable/disable a demand-paged L2 cache over caller-supplied RAM (e.g. the
+ * idle display framebuffer during a Game Boy session). While active, seeks
+ * serve aligned 2 KiB pages from RAM/SD without 32 KiB background read-ahead.
+ * Pass NULL (or 0 bytes) to return to normal streaming mode. */
+void bfs_set_page_cache(void *buf, uint32_t bytes);
+
 /* Telemetry: longest gap between bfs_poll() calls and slowest single file
  * read (ms) since the previous call; resets both. */
 void bfs_stats_take(unsigned long *gap_max, unsigned long *rd_max);

@@ -284,11 +284,10 @@ static void draw(const void *fb, uint32_t fb_fmt)
                 panel_io_send_pixel(p3);
             }
         }
-        if ((y & 31) == 31) {
+        if ((y & 7) == 7)
             bfs_poll();                 /* Core B may be waiting on a page */
-            if (s_keys_out)             /* keep reading the buttons */
-                *s_keys_out = joy_of(key_scan());
-        }
+        if ((y & 31) == 31 && s_keys_out)
+            *s_keys_out = joy_of(key_scan());
     }
 }
 
@@ -511,6 +510,14 @@ static int slot_pick(ovl_game_ctl_t *c)
     }
 }
 
+static void cache_on(void)
+{
+    uint32_t bytes;
+    void *fb = display_fb_raw(&bytes);
+
+    bfs_set_page_cache(fb, bytes);
+}
+
 /* Ask Core B to hold between frames and wait until it does. */
 static void hold(ovl_game_ctl_t *c)
 {
@@ -520,6 +527,7 @@ static void hold(ovl_game_ctl_t *c)
     c->pause = 1u;
     while (c->state == GAME_ST_RUN && log_now_ms() - t0 < 500UL)
         bfs_poll();
+    bfs_set_page_cache(0, 0);
 }
 
 /* ---- the game ------------------------------------------------------------------ */
@@ -633,8 +641,10 @@ void game_run(const char *rom)
     wait_keys_up();
     display_clear(COL_BG);
     display_flush_rows(0, DISPLAY_H - 1);
-    if (end != END_NOSAVE)
+    if (end != END_NOSAVE) {
+        cache_on();
         c->go = 1u;
+    }
 
     while (end != END_NOSAVE) {
         bfs_poll();
@@ -693,6 +703,7 @@ void game_run(const char *rom)
             keys_reset();
             display_clear(COL_BG);
             display_flush_rows(0, DISPLAY_H - 1);
+            cache_on();
             shown = 0;                  /* repaint the picture at once */
             c->pause = 0;
             continue;

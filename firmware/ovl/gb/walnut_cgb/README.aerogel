@@ -3,3 +3,9 @@ Commit: a42c186917516cc9c80515ceae1121600a071628 (master branch).
 Unmodified. Built without sound (ENABLE_SOUND 0), with full CGB support
 (WALNUT_FULL_GBC_SUPPORT 1, WALNUT_GB_12_COLOUR 1), little-endian RGB565
 output (WALNUT_GB_RGB565_BIGENDIAN 0), and byte-wise DMA.
+
+Local edits (guarded by `#ifdef OVL_GB_DIRECT_MEM`):
+- Direct inline ROM bank 0/N and cartridge RAM read/write accessors in
+  `__gb_read()`, `__gb_write()`, and opcode fetch in `__gb_step_cpu_x()`.
+- Per-tile hoisting of CGB BG palette/priority/hflip attributes in
+  `__gb_draw_line()`.

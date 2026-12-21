@@ -1524,17 +1524,29 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 	case 0x1:
 	case 0x2:
 	case 0x3:
+#ifdef OVL_GB_DIRECT_MEM
+		return ovl_rom_read_bank0(addr);
+#else
 		return gb->gb_rom_read(gb, addr);
+#endif
 
 	case 0x4:
 	case 0x5:
 	case 0x6:
 	case 0x7:
+#ifdef OVL_GB_DIRECT_MEM
+		if(gb->mbc == 1 && gb->cart_mode_select)
+			return ovl_rom_read_bankN(
+					       addr + ((gb->selected_rom_bank & 0x1F) - 1) * ROM_BANK_SIZE);
+		else
+			return ovl_rom_read_bankN(addr + (gb->selected_rom_bank - 1) * ROM_BANK_SIZE);
+#else
 		if(gb->mbc == 1 && gb->cart_mode_select)
 			return gb->gb_rom_read(gb,
 					       addr + ((gb->selected_rom_bank & 0x1F) - 1) * ROM_BANK_SIZE);
 		else
 			return gb->gb_rom_read(gb, addr + (gb->selected_rom_bank - 1) * ROM_BANK_SIZE);
+#endif
 
 	case 0x8:
 	case 0x9:
@@ -1555,16 +1567,29 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 			{
 				/* Only 9 bits are available in address. */
 				addr &= 0x1FF;
+#ifdef OVL_GB_DIRECT_MEM
+				return ovl_cram_read(addr);
+#else
 				return gb->gb_cart_ram_read(gb, addr);
+#endif
 			}
 			else if((gb->cart_mode_select || gb->mbc != 1) &&
 					gb->cart_ram_bank < gb->num_ram_banks)
 			{
+#ifdef OVL_GB_DIRECT_MEM
+				return ovl_cram_read(addr - CART_RAM_ADDR +
+							    (gb->cart_ram_bank * CRAM_BANK_SIZE));
+#else
 				return gb->gb_cart_ram_read(gb, addr - CART_RAM_ADDR +
 							    (gb->cart_ram_bank * CRAM_BANK_SIZE));
+#endif
 			}
 			else
+#ifdef OVL_GB_DIRECT_MEM
+				return ovl_cram_read(addr - CART_RAM_ADDR);
+#else
 				return gb->gb_cart_ram_read(gb, addr - CART_RAM_ADDR);
+#endif
 		}
 
 		return 0xFF;
@@ -1821,7 +1846,11 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 				val &= 0x0F;
 				/* Upper nibble is set to high. */
 				val |= 0xF0;
+#ifdef OVL_GB_DIRECT_MEM
+				ovl_cram_write(addr, val);
+#else
 				gb->gb_cart_ram_write(gb, addr, val);
+#endif
 			}
 			/* If cart has RAM, use this. If MBC1, only the first
 			 * RAM bank can be written to if the advanced banking
@@ -1829,11 +1858,20 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 			else if(((gb->mbc == 1 && gb->cart_mode_select) || gb->mbc != 1) &&
 					gb->cart_ram_bank < gb->num_ram_banks)
 			{
+#ifdef OVL_GB_DIRECT_MEM
+				ovl_cram_write(
+					addr - CART_RAM_ADDR + (gb->cart_ram_bank * CRAM_BANK_SIZE), val);
+#else
 				gb->gb_cart_ram_write(gb,
 					addr - CART_RAM_ADDR + (gb->cart_ram_bank * CRAM_BANK_SIZE), val);
+#endif
 			}
 			else if(gb->num_ram_banks)
+#ifdef OVL_GB_DIRECT_MEM
+				ovl_cram_write(addr - CART_RAM_ADDR, val);
+#else
 				gb->gb_cart_ram_write(gb, addr - CART_RAM_ADDR, val);
+#endif
 		}
 
 		return;
@@ -2753,7 +2791,14 @@ void __gb_draw_line(struct gb_s *gb)
 		}
 
 		/* fetch first tile */
+#ifdef OVL_GB_DIRECT_MEM
+		uint8_t cgb_pal_base = (uint8_t)((idxAtt & 0x07u) << 2);
+		uint8_t cgb_prio = (uint8_t)(idxAtt >> 7);
+		uint8_t cgb_hflip = (uint8_t)(cgbMode && (idxAtt & 0x20u));
+		if(cgb_hflip)
+#else
 		if(cgbMode && (idxAtt & 0x20))
+#endif
 		{  //Horizantal Flip
 			t1 = gb->vram[tile] << px;
 			t2 = gb->vram[tile + 1] << px;
@@ -2799,6 +2844,11 @@ void __gb_draw_line(struct gb_s *gb)
 				{
 					tile += 2 * py;
 				}
+#ifdef OVL_GB_DIRECT_MEM
+				cgb_pal_base = (uint8_t)((idxAtt & 0x07u) << 2);
+				cgb_prio = (uint8_t)(idxAtt >> 7);
+				cgb_hflip = (uint8_t)(cgbMode && (idxAtt & 0x20u));
+#endif
 #else
 				tile += 2 * py;
 #endif
@@ -2808,6 +2858,24 @@ void __gb_draw_line(struct gb_s *gb)
 
 			/* copy background */
 #if WALNUT_FULL_GBC_SUPPORT
+#ifdef OVL_GB_DIRECT_MEM
+			if(cgb_hflip)
+			{  //Horizantal Flip
+				c = (((t1 & 0x80) >> 1) | (t2 & 0x80)) >> 6;
+				pixels[disp_x] = cgb_pal_base + c;
+				pixelsPrio[disp_x] = cgb_prio;
+				t1 = t1 << 1;
+				t2 = t2 << 1;
+			}
+			else
+			{
+				c = (t1 & 0x1) | ((t2 & 0x1) << 1);
+				if(cgbMode)
+				{
+					pixels[disp_x] = cgb_pal_base + c;
+					pixelsPrio[disp_x] = cgb_prio;
+				}
+#else
 			if(cgbMode && (idxAtt & 0x20))
 			{  //Horizantal Flip
 				c = (((t1 & 0x80) >> 1) | (t2 & 0x80)) >> 6;
@@ -2824,6 +2892,7 @@ void __gb_draw_line(struct gb_s *gb)
 					pixels[disp_x] = ((idxAtt & 0x07) << 2) + c;
 					pixelsPrio[disp_x] = (idxAtt >> 7);
 				}
+#endif
 				else
 				{
 					pixels[disp_x] = gb->display.bg_palette[c];
@@ -8027,7 +8096,20 @@ void __gb_step_cpu_x(struct gb_s *gb)
 	}
 
 	/* Obtain opcode */
+#ifdef OVL_GB_DIRECT_MEM
+	{
+		uint16_t pc = gb->cpu_reg.pc.reg++;
+		if (__builtin_expect(pc < 0x4000u, 1))
+			opcode = ovl_rom_read_bank0(pc);
+		else if (__builtin_expect(pc < 0x8000u, 1))
+			opcode = ovl_rom_read_bankN(pc + (((gb->mbc == 1 && gb->cart_mode_select)
+				? (gb->selected_rom_bank & 0x1Fu) : gb->selected_rom_bank) - 1u) * ROM_BANK_SIZE);
+		else
+			opcode = __gb_read(gb, pc);
+	}
+#else
 	opcode = __gb_read(gb, gb->cpu_reg.pc.reg++);
+#endif
 	inst_cycles = op_cycles[opcode];
 
 	/* Execute opcode */
