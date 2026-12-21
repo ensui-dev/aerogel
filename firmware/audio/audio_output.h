@@ -74,6 +74,11 @@ int  audio_output_is_ready(void);
  * ramp. No-op when the DAC is not up. */
 void audio_output_fade_out(void);
 void audio_output_fade_in(void);
+
+/* PDN_DONE wait of the last configure that set a rate, in tries of ~1 ms:
+ * 0 = none (the DAC was powered down), 100 = the cap (PDN_DONE did not
+ * come). A configure at the same rate keeps it. For the LOG. */
+extern int g_ao_pdn_tries;
 /* Unmute to the user level without the play/pause fade. A track change must
  * not attenuate the new song's opening (the fade would eat the first
  * `fade_ms` of it); the DAC's PCM_SZC soft ramp smooths the step. No-op when

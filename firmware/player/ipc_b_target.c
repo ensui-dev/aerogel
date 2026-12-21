@@ -944,9 +944,9 @@ int ipc_b_start(const ipc_b_track_t *track, int fade_in)
 
         extern int dac_last_step(void);
 
-        log_printf("audio: configure %lu ms%s rc %d step %d",
+        log_printf("audio: configure %lu ms%s rc %d step %d pdn %d",
                    log_now_ms() - t0, rc != 0 ? " fail" : "", rc,
-                   dac_last_step());
+                   dac_last_step(), g_ao_pdn_tries);
         if (rc != 0) {
             dac_delay_set_pump(0);
             g_state = IPC_B_FAULT;
