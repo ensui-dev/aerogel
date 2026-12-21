@@ -318,6 +318,46 @@ int64_t ogg_seek_granule(ogg_t *o, long data_off, int64_t target)
     return bestg;
 }
 
+long ogg_first_audio_page(ogg_t *o, long from)
+{
+    long lo = from, hi = o->file_size, best = -1;
+
+    /* A header packet that ends on the page at `from` (granule 0 there): the
+     * caller's walk reads that one page, no faster way. */
+    ogg_seek_raw(o, from);
+    if (page_next(o, hi) != 0 || o->gran != -1)
+        return -1;
+    /* Pages of the header packets carry granule 0 (the last one) or -1, audio
+     * pages a positive one, so "granule > 0" is false then true across the
+     * file: bisect on the first page found after each midpoint, reading its
+     * header only. (A false capture needs a version byte of 0, which base64
+     * picture text in OpusTags cannot contain. An audio page without a
+     * packet end also reads -1; the page found after it continues a packet,
+     * which the caller checks.) */
+    while (hi - lo > 2 * OGG_RB_BYTES) {
+        long mid = lo + (hi - lo) / 2;
+
+        ogg_seek_raw(o, mid);
+        if (page_next(o, hi) != 0) {
+            hi = mid;                       /* the page across mid began before */
+        } else if (o->gran > 0) {
+            best = o->page_off;
+            hi = mid;
+        } else {
+            lo = o->page_off + 1;           /* a header page: audio is after */
+        }
+    }
+    ogg_seek_raw(o, lo);
+    while (page_next(o, best >= 0 ? best + 1 : o->file_size) == 0) {
+        if (o->gran > 0)
+            return o->page_off;
+        if (br_read(o, 0, body_bytes(o)) != 0)
+            break;
+        o->seg = o->nseg;
+    }
+    return best;
+}
+
 int64_t ogg_last_granule(ogg_t *o)
 {
     long back = 8192;

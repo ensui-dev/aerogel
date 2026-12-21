@@ -64,20 +64,60 @@ static void opus_close(void *st)
     S.io = 0;
 }
 
+/* 1 if the page at `off` starts the audio: not a continuation, and its
+ * granule equals the samples of the packets that end on it (a stream that
+ * starts at granule 0, RFC 7845 sec. 4). */
+static int starts_audio(long off)
+{
+    int64_t sum = 0, g = -1;
+    uint32_t len;
+    int n;
+
+    ogg_seek_raw(&S.og, off);
+    for (;;) {
+        if (ogg_packet(&S.og, S.pkt, PKT_CAP, &len) != 0)
+            return 0;
+        if (S.og.page_off != off)
+            break;                          /* this packet ends on a later page */
+        if (S.og.flags & 1)
+            return 0;
+        g = S.og.gran;
+        n = opus_packet_get_nb_samples(S.pkt, (opus_int32)len, OPUS_RATE);
+        if (n <= 0)
+            return 0;
+        sum += n;
+        if (S.og.seg >= S.og.nseg)
+            break;
+    }
+    return g > 0 && sum == g;
+}
+
 /* Position the reader at the first audio packet (after OpusHead and
  * OpusTags). 0 = ok. */
 static int to_audio(void)
 {
     uint32_t len;
+    long head, a;
     int r;
 
     ogg_seek_raw(&S.og, 0);
     r = ogg_packet(&S.og, S.pkt, PKT_CAP, &len);           /* OpusHead */
     if (r != 0)
         return CODEC_ERR_FORMAT;
-    r = ogg_packet(&S.og, S.pkt, PKT_CAP, &len);           /* OpusTags */
-    if (r != 0 && r != 2)                                  /* 2: too big */
-        return CODEC_ERR_FORMAT;
+    /* OpusTags is not used here, and a cover picture in it can be megabytes:
+     * find the first audio page by bisection instead of reading through the
+     * packet. A file where that page does not check out is walked as
+     * before. */
+    head = ogg_tell(&S.og);
+    a = ogg_first_audio_page(&S.og, head);
+    if (a > head && starts_audio(a)) {
+        ogg_seek_raw(&S.og, a);
+    } else {
+        ogg_seek_raw(&S.og, head);
+        r = ogg_packet(&S.og, S.pkt, PKT_CAP, &len);       /* OpusTags */
+        if (r != 0 && r != 2)                              /* 2: too big */
+            return CODEC_ERR_FORMAT;
+    }
     S.data_off = ogg_tell(&S.og);
     S.pos = 0;
     S.skip = S.preskip;

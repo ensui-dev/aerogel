@@ -55,4 +55,11 @@ void ogg_seek_raw(ogg_t *o, long off);
 /* Granule of the last page of the stream (-1 = none found). */
 int64_t ogg_last_granule(ogg_t *o);
 
+/* Offset of the first page of our stream after `from` with a granule above 0
+ * (the first audio page after the header packets), found by bisection
+ * without reading the pages in between; o->flags is that page's header type.
+ * -1 if none, or if the packet at `from` ends on its first page (granule
+ * not -1 there: reading it is as quick). */
+long ogg_first_audio_page(ogg_t *o, long from);
+
 #endif /* RECHORD_OGG_LITE_H */
