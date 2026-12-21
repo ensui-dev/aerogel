@@ -154,12 +154,12 @@ OVL_MP3_SRCS := $(OVL_COMMON) firmware/ovl/mp3/ovl_mp3.c \
 OVL_MP3_CFLAGS := -O2 -DFPM_ARM -DHAVE_CONFIG_H -Ifirmware/ovl/mp3/libmad \
     -Ifirmware/ovl/mp3 -Ifirmware/services -w
 
-# Game Boy emulator (Peanut-GB, MIT): not a codec, started by IPC_C_GAME.
+# Game Boy / Game Boy Color emulator (Walnut-CGB, MIT): not a codec, started by IPC_C_GAME.
 # Own linker script (no heap; ends below the game control block).
 OVL_GB_SRCS := firmware/ovl/gb/ovl_gb.c firmware/libc/mem.c firmware/libc/str.c
 OVL_GB_CFLAGS := -O2 -Ifirmware/ovl/gb -w
 
-$(OVL_DIR)/gb.elf: $(OVL_GB_SRCS) firmware/ovl/gb/gb.ld firmware/ovl/gb/peanut_gb/peanut_gb.h firmware/player/ovl_abi.h
+$(OVL_DIR)/gb.elf: $(OVL_GB_SRCS) firmware/ovl/gb/gb.ld firmware/ovl/gb/walnut_cgb/walnut_cgb.h firmware/player/ovl_abi.h firmware/player/ipc_shared.h
 	@$(MKDIR_P) $(OVL_DIR)
 	$(CC) $(OVL_CFLAGS) $(OVL_GB_CFLAGS) -T firmware/ovl/gb/gb.ld $(OVL_GB_SRCS) -lgcc \
 	    -Wl,--gc-sections -Wl,--no-warn-rwx-segments -Wl,-Map,$(OVL_DIR)/gb.map -o $@

@@ -1,7 +1,7 @@
 /*
  * gb_host.c -- run the gb overlay on a PC (tests).
  *
- *   gb_host ROM FRAMES OUT.pgm [KEYS@FRAME ...] [@KEYFILE]
+ *   gb_host ROM FRAMES OUT.ppm [KEYS@FRAME ...] [@KEYFILE]
  *
  * Env SAV_IN loads cart RAM before the game starts (as the AP does) and
  * SAV_OUT dumps it after the run; STA_IN / STA_OUT do the same with the
@@ -9,8 +9,8 @@
  *
  * Feeds the ROM through a stdio codec_io (standing in for the file ring),
  * emulates FRAMES frames as fast as possible, and writes the last frame as a
- * 160x144 greyscale PGM (shade 0 = white). Optional KEYS@FRAME presses the
- * JOYPAD_* bits KEYS (hex) for 5 frames starting at FRAME.
+ * 160x144 RGB PPM (for GAME_FB_RGB565) or greyscale PGM (for legacy 2-bit).
+ * Optional KEYS@FRAME presses the JOYPAD_* bits KEYS (hex) for 5 frames starting at FRAME.
  * Build: cc -DOVL_HOST -Ifirmware -Ifirmware/player -Ifirmware/ovl/gb
  *        firmware/ovl/gb/tests/gb_host.c firmware/ovl/gb/ovl_gb.c
  */
@@ -22,7 +22,7 @@
 #include "ovl_abi.h"
 
 void gb_host_run(ovl_game_ctl_t *ctl, const ovl_svc_t *svc);
-extern const uint8_t *const gb_host_fb;
+extern const uint16_t *const gb_host_fb16;
 extern uint8_t *const gb_host_cram;
 uint8_t *gb_host_st(void);
 
@@ -115,7 +115,6 @@ static uint32_t now(void)
 int main(int argc, char **argv)
 {
     static const ovl_svc_t svc = { OVL_ABI, io_open, io_close, now };
-    const uint8_t *fb;
     FILE *o;
     clock_t t0;
     int i, x, y;
@@ -140,9 +139,9 @@ int main(int argc, char **argv)
     }
     t0 = clock();
     gb_host_run(&s_ctl, &svc);
-    printf("state %u error %u frames %u title '%s' cram %u misses %u (%.2f s)\n",
+    printf("state %u error %u frames %u title '%s' cram %u misses %u fmt %u (%.2f s)\n",
            s_ctl.state, s_ctl.error, s_ctl.frame, s_ctl.title, s_ctl.cram_size,
-           s_ctl.misses, (double)(clock() - t0) / CLOCKS_PER_SEC);
+           s_ctl.misses, s_ctl.fb_fmt, (double)(clock() - t0) / CLOCKS_PER_SEC);
     if (getenv("SAV_OUT") && s_ctl.cram_size) {
         FILE *sf = fopen(getenv("SAV_OUT"), "wb");
 
@@ -159,16 +158,34 @@ int main(int argc, char **argv)
         fwrite(hdr, 1, s_ctl.st_size, sf);
         fclose(sf);
     }
-    fb = gb_host_fb;
-    if (!fb)
-        return 1;
     o = fopen(argv[3], "wb");
-    fprintf(o, "P5\n160 144\n255\n");
-    for (y = 0; y < 144; y++)
-        for (x = 0; x < 160; x++) {
-            unsigned v = (fb[y * 40 + x / 4] >> (6 - 2 * (x & 3))) & 3u;
-            fputc(255 - (int)v * 85, o);
-        }
+    if (!o)
+        return 1;
+    if (s_ctl.fb_fmt == GAME_FB_RGB565) {
+        const uint16_t *fb = gb_host_fb16;
+
+        fprintf(o, "P6\n160 144\n255\n");
+        for (y = 0; y < 144; y++)
+            for (x = 0; x < 160; x++) {
+                uint16_t p = fb[y * 160 + x];
+                unsigned r = (p >> 11) & 0x1Fu;
+                unsigned g = (p >> 5) & 0x3Fu;
+                unsigned b = p & 0x1Fu;
+
+                fputc((int)((r << 3) | (r >> 2)), o);
+                fputc((int)((g << 2) | (g >> 4)), o);
+                fputc((int)((b << 3) | (b >> 2)), o);
+            }
+    } else {
+        const uint8_t *fb = (const uint8_t *)gb_host_fb16;
+
+        fprintf(o, "P5\n160 144\n255\n");
+        for (y = 0; y < 144; y++)
+            for (x = 0; x < 160; x++) {
+                unsigned v = (fb[y * 40 + x / 4] >> (6 - 2 * (x & 3))) & 3u;
+                fputc(255 - (int)v * 85, o);
+            }
+    }
     fclose(o);
     return s_ctl.state == GAME_ST_DONE ? 0 : 1;
 }

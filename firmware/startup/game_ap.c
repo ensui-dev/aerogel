@@ -245,28 +245,44 @@ static int confirm(const char *q, const char *sub)
     return menu(q, sub, yn, 2, 0) == 1;
 }
 
-/* 160x144 2-bit frame -> 240x216 on the panel: each source pixel pair
- * (a, b) becomes a, a, b; each source row pair r0, r1 becomes r0, r0, r1. */
-static void draw(const uint8_t *fb)
+/* 160x144 -> 240x216 on the panel: each source pixel pair (a, b) becomes
+ * a, a, b; each source row pair r0, r1 becomes r0, r0, r1.
+ * Supports RGB565 (Walnut-CGB) and legacy 2-bit packed framebuffers. */
+static void draw(const void *fb, uint32_t fb_fmt)
 {
     int y;
 
     display_stream_begin(GAME_X0, 0, GAME_X0 + 239, 215);
     for (y = 0; y < 216; y++) {
-        const uint8_t *row = fb + (y * 2 / 3) * (OVL_GAME_W / 4);
-        int b;
+        int sy = y * 2 / 3;
 
-        for (b = 0; b < OVL_GAME_W / 4; b++) {
-            unsigned v = row[b];
-            uint16_t p0 = k_shade[v >> 6], p1 = k_shade[(v >> 4) & 3u];
-            uint16_t p2 = k_shade[(v >> 2) & 3u], p3 = k_shade[v & 3u];
+        if (fb_fmt == GAME_FB_RGB565) {
+            const uint16_t *row = (const uint16_t *)fb + sy * OVL_GAME_W;
+            int x;
 
-            panel_io_send_pixel(p0);
-            panel_io_send_pixel(p0);
-            panel_io_send_pixel(p1);
-            panel_io_send_pixel(p2);
-            panel_io_send_pixel(p2);
-            panel_io_send_pixel(p3);
+            for (x = 0; x < OVL_GAME_W; x += 2) {
+                uint16_t p0 = row[x], p1 = row[x + 1];
+
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p1);
+            }
+        } else {
+            const uint8_t *row = (const uint8_t *)fb + sy * (OVL_GAME_W / 4);
+            int b;
+
+            for (b = 0; b < OVL_GAME_W / 4; b++) {
+                unsigned v = row[b];
+                uint16_t p0 = k_shade[v >> 6], p1 = k_shade[(v >> 4) & 3u];
+                uint16_t p2 = k_shade[(v >> 2) & 3u], p3 = k_shade[v & 3u];
+
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p1);
+                panel_io_send_pixel(p2);
+                panel_io_send_pixel(p2);
+                panel_io_send_pixel(p3);
+            }
         }
         if ((y & 31) == 31) {
             bfs_poll();                 /* Core B may be waiting on a page */
@@ -686,7 +702,7 @@ frame:
             break;
         if (c->shown != shown) {
             shown = c->shown;
-            draw((const uint8_t *)(uintptr_t)c->fb);
+            draw((const void *)(uintptr_t)c->fb, c->fb_fmt);
         }
         /* Battery save: once the game has left its RAM alone for 2 s. */
         if (has_sav) {

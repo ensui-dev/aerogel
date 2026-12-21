@@ -1587,7 +1587,7 @@ static void open_games(void)
     if (fs_list_dir(GAME_DIR, 0, 0, 0, &n, &total) != 0) {
         screen("Games");
         line(1, "Make a folder named Games on the");
-        line(2, "SD card and put .gb files in it.");
+        line(2, "SD card and put .gb/.gbc files.");
         display_flush_rows(0, DISPLAY_H - 1);
         panel_io_delay_ms(3000);
         ui_invalidate_all();

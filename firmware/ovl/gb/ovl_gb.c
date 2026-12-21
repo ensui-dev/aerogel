@@ -1,12 +1,14 @@
 /*
- * ovl_gb.c -- Game Boy emulator overlay for Core B (Peanut-GB, MIT).
+ * ovl_gb.c -- Game Boy / Game Boy Color emulator overlay for Core B
+ *             (Walnut-CGB, MIT).
  *
  * Not a codec: bb_main.c starts it with IPC_C_GAME, and its entry runs the
  * game until the AP asks it to quit (player/ovl_abi.h, ovl_game_ctl_t).
  *
  * Split of work:
- *   Core B (here)  emulates the DMG at 59.73 frames/s, packs each frame into
- *                  a 2-bit 160x144 buffer, keeps cartridge RAM.
+ *   Core B (here)  emulates DMG / CGB at 59.73 frames/s, writes each frame as
+ *                  RGB565 (160x144x2 = 46080 B) into the idle PCM ring at
+ *                  IPC_RING_BASE, keeps cartridge RAM.
  *   AP (game_ap.c) reads the buttons into ctl->keys, scales the frame onto
  *                  the panel, loads/saves <rom>.sav, serves the ROM file
  *                  through the A->B file ring like a music track.
@@ -14,28 +16,38 @@
  * ROM: bank 0 (16 KiB) stays resident; the switchable banks are cached in
  * 1 KiB pages (GB_SLOTS of them, round-robin replacement) and fetched from
  * the file ring on a miss. A page table maps ROM page -> slot, so a hit is
- * one table read. No sound (Peanut-GB has no APU of its own).
+ * one table read. No sound.
  */
 #include <stdint.h>
 #include <string.h>
 
 #include "ovl_abi.h"
+#include "ipc_shared.h"
 
-#define ENABLE_SOUND 0
-#define PEANUT_GB_12_COLOUR 0          /* 4 shades, bits 1-0 of each pixel */
-#include "peanut_gb/peanut_gb.h"
+#define ENABLE_SOUND            0
+#define ENABLE_LCD              1
+#define WALNUT_FULL_GBC_SUPPORT 1
+#define WALNUT_GB_12_COLOUR     1
+struct gb_s; /* forward-decl so walnut_cgb.h prototypes at line 81 bind file scope */
+#include "walnut_cgb/walnut_cgb.h"
+
+#if WALNUT_GB_RGB565_BIGENDIAN != 0
+#error "AP30 panel expects little-endian host-order RGB565 pixels"
+#endif
 
 #define PAGE_BITS     10u
 #define PAGE_BYTES    (1u << PAGE_BITS)
 #ifndef GB_SLOTS
-#define GB_SLOTS      52u
+#define GB_SLOTS      20u
 #endif
 #define MAX_ROM_PAGES 8192u            /* 8 MiB: the largest MBC5 ROM */
 #define CRAM_MAX      32768u
-#define FB_BYTES      (OVL_GAME_W * OVL_GAME_H / 4)
-/* One DMG frame: 70224 clocks at 4.194304 MHz = 16.742 ms, in Core B
+/* One DMG/CGB frame: 70224 clocks at 4.194304 MHz = 16.742 ms, in Core B
  * cycles at 200 MHz (bb_telem.h BT_PERIOD = 1 ms). */
 #define FRAME_CYC     3348540u
+
+/* Classic DMG shades (RGB565, matching game_ap.c). */
+static const uint16_t k_dmg_shade[4] = { 0xE7DAu, 0x8E0Eu, 0x3A87u, 0x0841u };
 
 /* Header words, the emulator, then cart RAM: one contiguous block the AP
  * stores as a checkpoint file (up to cram_size of the RAM) and reads back. */
@@ -51,7 +63,13 @@ static uint8_t  s_slot[GB_SLOTS][PAGE_BYTES];
 static uint16_t s_slot_page[GB_SLOTS];
 static uint8_t  s_map[MAX_ROM_PAGES];  /* slot + 1, 0 = not cached */
 static unsigned s_hand;
-static uint8_t  s_fb[FB_BYTES];
+#ifndef OVL_HOST
+_Static_assert((uint32_t)OVL_GAME_W * (uint32_t)OVL_GAME_H * 2u <= IPC_RING_BYTES,
+               "RGB565 framebuffer must fit in idle PCM ring");
+static uint16_t *const s_fb = (uint16_t *)IPC_RING_BASE;
+#else
+static uint16_t s_fb[OVL_GAME_W * OVL_GAME_H];
+#endif
 static uint32_t s_cram_size;
 static long     s_rom_size;
 static codec_io_t *s_io;
@@ -121,6 +139,55 @@ static uint8_t gb_rom_read(struct gb_s *gb, const uint_fast32_t addr)
     return rom_miss(page, (uint32_t)addr);
 }
 
+static uint16_t gb_rom_read_16bit(struct gb_s *gb, const uint_fast32_t addr)
+{
+    uint32_t a = (uint32_t)addr;
+
+    if (a + 1u < sizeof s_bank0)
+        return (uint16_t)((uint16_t)s_bank0[a] |
+                          ((uint16_t)s_bank0[a + 1u] << 8));
+    if ((long)(a + 1u) < s_rom_size) {
+        uint32_t off = a & (PAGE_BYTES - 1u);
+        if (off <= PAGE_BYTES - 2u) {
+            unsigned m = s_map[a >> PAGE_BITS];
+            if (m != 0) {
+                const uint8_t *p = &s_slot[m - 1u][off];
+                return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+            }
+        }
+    }
+    return (uint16_t)((uint16_t)gb_rom_read(gb, a) |
+                      ((uint16_t)gb_rom_read(gb, a + 1u) << 8));
+}
+
+static uint32_t gb_rom_read_32bit(struct gb_s *gb, const uint_fast32_t addr)
+{
+    uint32_t a = (uint32_t)addr;
+
+    if (a + 3u < sizeof s_bank0)
+        return (uint32_t)s_bank0[a] |
+               ((uint32_t)s_bank0[a + 1u] << 8) |
+               ((uint32_t)s_bank0[a + 2u] << 16) |
+               ((uint32_t)s_bank0[a + 3u] << 24);
+    if ((long)(a + 3u) < s_rom_size) {
+        uint32_t off = a & (PAGE_BYTES - 1u);
+        if (off <= PAGE_BYTES - 4u) {
+            unsigned m = s_map[a >> PAGE_BITS];
+            if (m != 0) {
+                const uint8_t *p = &s_slot[m - 1u][off];
+                return (uint32_t)p[0] |
+                       ((uint32_t)p[1] << 8) |
+                       ((uint32_t)p[2] << 16) |
+                       ((uint32_t)p[3] << 24);
+            }
+        }
+    }
+    return (uint32_t)gb_rom_read(gb, a) |
+           ((uint32_t)gb_rom_read(gb, a + 1u) << 8) |
+           ((uint32_t)gb_rom_read(gb, a + 2u) << 16) |
+           ((uint32_t)gb_rom_read(gb, a + 3u) << 24);
+}
+
 /* ---- cartridge RAM, LCD, errors -------------------------------------------- */
 
 static uint8_t gb_cram_read(struct gb_s *gb, const uint_fast32_t addr)
@@ -146,18 +213,22 @@ static void gb_err(struct gb_s *gb, const enum gb_error_e e, const uint16_t addr
     s_fail = GAME_ERR_CPU;
 }
 
-/* Pack 4 pixels per byte, leftmost in the top bits. */
+/* Write one 160-pixel RGB565 scanline into the shared framebuffer. */
 static void gb_line(struct gb_s *gb, const uint8_t *px, const uint_fast8_t line)
 {
-    uint8_t *d = s_fb + (uint32_t)line * (OVL_GAME_W / 4);
+    uint16_t *d;
     int x;
 
-    (void)gb;
     if (line >= OVL_GAME_H)
         return;
-    for (x = 0; x < OVL_GAME_W; x += 4)
-        *d++ = (uint8_t)((px[x] & 3u) << 6 | (px[x + 1] & 3u) << 4 |
-                         (px[x + 2] & 3u) << 2 | (px[x + 3] & 3u));
+    d = s_fb + (uint32_t)line * OVL_GAME_W;
+    if (gb->cgb.cgbMode) {
+        for (x = 0; x < OVL_GAME_W; x++)
+            d[x] = gb->cgb.fixPalette[px[x] & 0x3Fu];
+    } else {
+        for (x = 0; x < OVL_GAME_W; x++)
+            d[x] = k_dmg_shade[px[x] & 3u];
+    }
     if (line == OVL_GAME_H - 1) {
         dmb();
         C->shown++;                     /* a complete new picture */
@@ -179,8 +250,8 @@ static void finish(uint32_t err)
 
 #ifdef OVL_HOST
 void gb_host_idle(void);                  /* harness: plays the AP's part */
-const uint8_t *const gb_host_fb = s_fb;   /* ctl->fb is 32-bit */
-uint8_t *const gb_host_cram = s_cram;     /* ctl->cram is 32-bit */
+const uint16_t *const gb_host_fb16 = s_fb; /* ctl->fb is 32-bit */
+uint8_t *const gb_host_cram = s_cram;      /* ctl->cram is 32-bit */
 #endif
 
 static void idle_wait(void)
@@ -203,6 +274,8 @@ static void relink(void)
     if (!C->restore)
         return;
     s_gb.gb_rom_read = gb_rom_read;
+    s_gb.gb_rom_read_16bit = gb_rom_read_16bit;
+    s_gb.gb_rom_read_32bit = gb_rom_read_32bit;
     s_gb.gb_cart_ram_read = gb_cram_read;
     s_gb.gb_cart_ram_write = gb_cram_write;
     s_gb.gb_error = gb_err;
@@ -234,8 +307,8 @@ static void run(void)
         finish(GAME_ERR_ROM);
         return;
     }
-    if (gb_init(&s_gb, gb_rom_read, gb_cram_read, gb_cram_write, gb_err, 0) !=
-        GB_INIT_NO_ERROR) {
+    if (gb_init(&s_gb, gb_rom_read, gb_rom_read_16bit, gb_rom_read_32bit,
+                gb_cram_read, gb_cram_write, gb_err, 0) != GB_INIT_NO_ERROR) {
         finish(GAME_ERR_CART);
         return;
     }
@@ -250,6 +323,7 @@ static void run(void)
     memcpy(C->title, title, sizeof C->title);
 
     C->fb = (uint32_t)(uintptr_t)s_fb;
+    C->fb_fmt = GAME_FB_RGB565;
     C->cram = (uint32_t)(uintptr_t)s_cram;
     C->cram_size = s_cram_size;
     C->st = (uint32_t)(uintptr_t)&s_st;

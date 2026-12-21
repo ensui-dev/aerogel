@@ -1,0 +1,5 @@
+Walnut-CGB (https://github.com/Mr-PauI/Walnut-CGB), MIT License (see LICENSE).
+Commit: a42c186917516cc9c80515ceae1121600a071628 (master branch).
+Unmodified. Built without sound (ENABLE_SOUND 0), with full CGB support
+(WALNUT_FULL_GBC_SUPPORT 1, WALNUT_GB_12_COLOUR 1), little-endian RGB565
+output (WALNUT_GB_RGB565_BIGENDIAN 0), and byte-wise DMA.
