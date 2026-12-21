@@ -9,6 +9,8 @@
 #include "codec_io.h"
 
 #define OGG_RB_BYTES 4096
+/* Skips up to this far past the buffer are read, longer ones seek. */
+#define OGG_SKIP_READ 8192
 
 typedef struct
 {

@@ -38,8 +38,25 @@ static int br_fill(ogg_t *o)
     o->rb_len = o->rb_pos = 0;
     if (o->rb_off >= o->file_size)
         return 1;
-    if (o->io->tell(o->io->ctx) != o->rb_off && o->io->seek(o->io->ctx, o->rb_off) != o->rb_off)
-        return -1;
+    {
+        long at = o->io->tell(o->io->ctx);
+
+        /* A short gap ahead (the rest of a small page's body: taggers often
+         * split a big OpusTags packet into 4 KiB pages) is read through: a
+         * seek costs a round trip to the AP, whose read-ahead restarts. */
+        while (at < o->rb_off && o->rb_off - at <= OGG_SKIP_READ) {
+            long k = o->rb_off - at;
+
+            if (k > OGG_RB_BYTES - (at & 511))
+                k = OGG_RB_BYTES - (at & 511);
+            n = o->io->read(o->io->ctx, o->rb, k);
+            if (n <= 0)
+                return n < 0 ? -1 : 1;
+            at += n;
+        }
+        if (at != o->rb_off && o->io->seek(o->io->ctx, o->rb_off) != o->rb_off)
+            return -1;
+    }
     /* Up to the next sector boundary after OGG_RB_BYTES: right after a seek
      * that is exactly the chunk the AP reads ahead first (bfs.c), so a page
      * walk over a big OpusTags packet waits for one chunk per page. */
