@@ -455,9 +455,14 @@ int bfs_is_open(void)
 
 uint32_t bfs_read_pos(void)
 {
+    const uint16_t *w = k_w[s_cur.slot];
+
     if (s_cur.io == 0)
         return 0u;
-    return CTRL[k_w[s_cur.slot][W_RD]];
+    /* The file offset (BASE + RD), not RD alone: a seek re-bases the ring,
+     * and in a page walk Core B reads the same amount after every seek, so
+     * RD came back to the same value (4096) and the walk looked stalled. */
+    return CTRL[w[W_BASE]] + CTRL[w[W_RD]];
 }
 
 const char *bfs_preopen_path(void)

@@ -42,9 +42,10 @@ int  bfs_preopen_ready(const char *path);
  * pre-opened. */
 int  bfs_promote(void);
 
-/* Byte offset of the current ring's read cursor: how far Core B has consumed
- * the file. A wait for a B command uses it to tell a slow-but-progressing open
- * (keep serving) from a wedged one (give up). */
+/* File offset of the current ring's read cursor (BASE + RD): how far Core B
+ * has consumed the file. A wait for a B command uses it to tell a
+ * slow-but-progressing open (keep serving) from a wedged one (give up); every
+ * seek to a new offset counts as progress. */
 uint32_t bfs_read_pos(void);
 
 /* Device path of the valid pre-open, or NULL. Diagnostics only: the boundary

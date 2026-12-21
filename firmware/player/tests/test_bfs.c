@@ -156,6 +156,29 @@ int main(void)
     CHECK(aligned, "after a seek the ring is sector-based and refills end on sectors");
     CHECK(refill, "every poll leaves the ring within one chunk of full");
     CHECK(near, "after a seek: one to two chunks ahead until B has read two");
+
+    /* A page walk (an Opus OpusTags picture in 4 KiB pages): seek to each page,
+     * read up to the sector boundary after OGG_RB_BYTES, as ogg_lite does. RD
+     * then lands on 4096 after every page; the AP's progress check must still
+     * see each page as progress. */
+    {
+        uint32_t to = 10000u, prev = bfs_read_pos(), k;
+        int moved = 1, right = 1;
+        uint8_t buf[4096];
+
+        for (k = 0; k < 40u; k++, to += 4123u) {
+            long n = 4096 - (long)(to & 511u);
+
+            if (b_seek(to) != (long)to || b_read(buf, n) != n ||
+                buf[0] != pat(to) || buf[n - 1] != pat(to + (uint32_t)n - 1u))
+                right = 0;
+            if (bfs_read_pos() == prev)
+                moved = 0;
+            prev = bfs_read_pos();
+        }
+        CHECK(right, "page walk: 40 seeks, data right");
+        CHECK(moved, "page walk: the read position moves at every page");
+    }
     bfs_close();
     remove(PATH);
 
