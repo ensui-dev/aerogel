@@ -24,11 +24,13 @@
 #include "ovl_abi.h"
 #include "ipc_shared.h"
 
-#define ENABLE_SOUND            0
+#define ENABLE_SOUND            1
 #define ENABLE_LCD              1
 #define WALNUT_FULL_GBC_SUPPORT 1
 #define WALNUT_GB_12_COLOUR     1
 struct gb_s; /* forward-decl so walnut_cgb.h prototypes at line 81 bind file scope */
+static uint8_t audio_read(const uint16_t addr);
+static void audio_write(const uint16_t addr, const uint8_t val);
 #include "walnut_cgb/walnut_cgb.h"
 
 #if WALNUT_GB_RGB565_BIGENDIAN != 0
@@ -76,6 +78,50 @@ static codec_io_t *s_io;
 static uint32_t s_fail;                /* GAME_ERR_* raised inside a frame */
 static ovl_game_ctl_t *C;
 static const ovl_svc_t *S;
+
+/* ---- silent APU register stub -------------------------------------------- */
+/* Walnut-CGB's ENABLE_SOUND==0 fallback has two bugs: it indexes ortab by
+ * (addr - 0xFF00) instead of (addr - 0xFF10), and it lets games write the
+ * read-only channel-active bits 0..3 of NR52 (0xFF26). Games like Zelda:
+ * Oracle of Seasons/Ages loop forever polling NR52 bit 2 after disabling
+ * wave channel 3 (NR30 = 0). Back APU registers in s_gb.hram_io[0x10..0x3F]
+ * (0 extra RAM, preserved in checkpoints) with hardware-accurate NR52. */
+static uint8_t audio_read(const uint16_t addr)
+{
+    static const uint8_t ortab[48] = {
+        /* 0xFF10..0xFF14 (Ch1) */ 0x80, 0x3F, 0x00, 0xFF, 0xBF,
+        /* 0xFF15..0xFF19 (Ch2) */ 0xFF, 0x3F, 0x00, 0xFF, 0xBF,
+        /* 0xFF1A..0xFF1E (Ch3) */ 0x7F, 0xFF, 0x9F, 0xFF, 0xBF,
+        /* 0xFF1F..0xFF23 (Ch4) */ 0xFF, 0xFF, 0x00, 0x00, 0xBF,
+        /* 0xFF24..0xFF26 (Ctl) */ 0x00, 0x00, 0x70,
+        /* 0xFF27..0xFF2F (---) */ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        /* 0xFF30..0xFF3F (Wav) */ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+
+    if (addr < 0xFF10u || addr > 0xFF3Fu)
+        return 0xFF;
+    if (addr == 0xFF26u)
+        return (uint8_t)((s_gb.hram_io[0x26] & 0x80u) | 0x70u);
+    return (uint8_t)(s_gb.hram_io[addr - 0xFF00u] | ortab[addr - 0xFF10u]);
+}
+
+static void audio_write(const uint16_t addr, const uint8_t val)
+{
+    if (addr < 0xFF10u || addr > 0xFF3Fu)
+        return;
+    if (addr == 0xFF26u) {
+        if ((val & 0x80u) == 0) {
+            memset(&s_gb.hram_io[0x10], 0, 0x16u);
+            s_gb.hram_io[0x26] = 0x00;
+        } else {
+            s_gb.hram_io[0x26] = 0x80u;
+        }
+        return;
+    }
+    if (addr >= 0xFF30u || (s_gb.hram_io[0x26] & 0x80u) != 0)
+        s_gb.hram_io[addr - 0xFF00u] = val;
+}
 
 static inline void dmb(void)
 {
