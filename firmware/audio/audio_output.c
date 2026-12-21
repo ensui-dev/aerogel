@@ -208,9 +208,11 @@ static int ao_configure_rate(uint32_t rate_hz)
     ap30_gpio_out(2, 14, 1);
     ap30_gpio_out(2, 14, 1);
     ap30_gpio_out(2, 2, 1);                 /* CS43198 out of reset        */
-    dac_delay_ms(2);
-    dac_delay_ms(1);
-    dac_delay_ms(8);
+    if (!s_dac_ready) {                     /* a rate change: already up   */
+        dac_delay_ms(2);
+        dac_delay_ms(1);
+        dac_delay_ms(8);
+    }
 
     s_step = DAC_STEP_GATES;
     cru_gate(G_CLK_ACODEC, 1);
@@ -309,7 +311,11 @@ static int ao_configure_rate(uint32_t rate_hz)
 
     s_step = DAC_STEP_DAC_REGS3;
     dac_map_write(0x000B0000, 0x1E);
-    dac_delay_ms(80);
+    /* The Class H supply settles after power-up; at a rate change the
+     * setting is the one written at power-up, so there is nothing to wait
+     * for (the DS asks for 12 ms after PDN_HP is cleared, kept below). */
+    if (!s_dac_ready)
+        dac_delay_ms(80);
     dac_map_write(0x00080000, ao_hp_ctl1());   /* gain: written while PDN_HP */
     dac_map_write(0x000D0000, 0x04);
     dac_map_write(0x000D0001, 0x00);
