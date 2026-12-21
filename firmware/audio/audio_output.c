@@ -235,12 +235,19 @@ static int ao_configure_rate(uint32_t rate_hz)
     if (s_dac_ready) {
         uint8_t st = 0;
 
+        /* The stop turned TX off. PDN_DONE follows the end of the stop's
+         * mute ramp, which the DAC steps by the serial clocks: without them
+         * it never came, and the device LOG shows the whole 100-try wait at
+         * every rate change. Run TX at the old rate for the wait (an empty
+         * FIFO, the volume muted; i2s1_setup() below resets the block). */
+        I2S_XFER = 1;
         dac_map_write(0x00020000, 0xB6);    /* PDN_HP; ASP, XTAL still up  */
         for (i = 0; i < 100 && !(st & 0x01u); i++) {
             dac_delay_ms(1);
             dac_map_read(0, 0x0F0000, &st); /* PDN_DONE_INT (set if masked) */
         }
         dac_map_write(0x00020000, 0xF6);    /* then PDN_ASP                */
+        I2S_XFER = 0;
     }
 
     s_step = DAC_STEP_RATE;
