@@ -50,6 +50,14 @@ void mq_set_pump(void (*fn)(void))
     s_pump = fn;
 }
 
+/* Every 32nd step of a long loop (the index walks and the two sorts; a
+ * 1,170-title sort alone ran 0.3 s): keep the PCM ring fed. */
+static void mq_pump(unsigned i)
+{
+    if (s_pump != 0 && (i & (MQ_PUMP_EVERY - 1u)) == 0u)
+        s_pump();
+}
+
 static void mq_key_set(mq_key_t *k, uint16_t track, const char *s)
 {
     size_t n;
@@ -136,6 +144,8 @@ static void mq_sort_items(void)
     for (i = 1; i < s_count; i++) {
         mq_key_t kk = s_key[i];
         uint16_t ki = s_idx[i];
+
+        mq_pump(i);
 
         j = i;
         while (j > 0 && mq_item_cmp(&s_key[j - 1], s_idx[j - 1], &kk, ki) > 0) {
@@ -246,6 +256,8 @@ static void sort_names(void)
     for (i = 1; i < s_count; i++) {
         char tmp[MQ_CELL_WIDE];
 
+        mq_pump(i);
+
         memcpy(tmp, s_cells + i * s_cell, s_cell);
         j = i;
         while (j > 0 && name_cmp(s_cells + (j - 1) * s_cell, tmp) > 0) {
@@ -284,8 +296,7 @@ int mq_names_init(int cat)
 
         if (media_db_get(i, &rec) != FS_OK)
             break;
-        if (s_pump != 0 && (i & (MQ_PUMP_EVERY - 1u)) == 0u)
-            s_pump();                  /* keep the PCM ring fed during scan */
+        mq_pump(i);
         if (!and_ok(&rec))
             continue;
         v = rec_value(&rec, cat, ybuf, sizeof ybuf);
@@ -365,8 +376,7 @@ int mq_filter_init_start(int cat, const char *value, const char *target,
 
         if (media_db_get(i, &rec) != FS_OK)
             break;
-        if (s_pump != 0 && (i & (MQ_PUMP_EVERY - 1u)) == 0u)
-            s_pump();                  /* keep the PCM ring fed during scan */
+        mq_pump(i);
         if (cat == MQ_ALL || value == 0) {
             match = 1;
         } else {
@@ -456,8 +466,7 @@ static int mq_extras_init(int kind)
 
         if (media_db_get(i, &rec) != FS_OK)
             break;
-        if (s_pump != 0 && (i & (MQ_PUMP_EVERY - 1u)) == 0u)
-            s_pump();
+        mq_pump(i);
         n = strlen(rec.path);
         if (n + 1u > sizeof full)
             continue;
@@ -560,8 +569,7 @@ int mq_folder_init_start(const char *prefix, const char *target,
 
         if (media_db_get(i, &rec) != FS_OK)
             break;
-        if (s_pump != 0 && (i & (MQ_PUMP_EVERY - 1u)) == 0u)
-            s_pump();
+        mq_pump(i);
         if (plen > 0 &&
             (strncmp(rec.path, p, plen) != 0 || rec.path[plen] != '/'))
             continue;
