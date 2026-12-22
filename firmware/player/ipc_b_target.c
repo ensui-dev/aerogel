@@ -248,6 +248,16 @@ static int shared_pull(uint32_t *left, uint32_t *right, void *user)
     return 1;
 }
 
+/* Extension match, ASCII case-insensitive ("01.FLAC", an 8.3 name "TRACK01.MP3"):
+ * want is lower case, '.' and digits are unchanged by | 32. */
+static int ext_is_ci(const char *dot, const char *want)
+{
+    for (; *want; dot++, want++)
+        if ((*dot | 32) != *want)
+            return 0;
+    return *dot == 0;
+}
+
 static uint32_t codec_id_for(const char *path)
 {
     const char *dot = 0, *p;
@@ -259,16 +269,13 @@ static uint32_t codec_id_for(const char *path)
             dot = p;
     if (dot == 0)
         return 0;                 /* wav */
-    if (strcmp(dot, ".flac") == 0)
+    if (ext_is_ci(dot, ".flac"))
         return 2;
-    if (strcmp(dot, ".mp3") == 0)
+    if (ext_is_ci(dot, ".mp3"))
         return 1;
-    if (strlen(dot) == 4u && (dot[1] | 32) == 'd' &&
-        ((((dot[2] | 32) == 's') && ((dot[3] | 32) == 'f')) ||
-         (((dot[2] | 32) == 'f') && ((dot[3] | 32) == 'f'))))
+    if (ext_is_ci(dot, ".dsf") || ext_is_ci(dot, ".dff"))
         return 3;                 /* DSF / DFF (codecs/dsd.c) */
-    if (strlen(dot) == 5u && (dot[1] | 32) == 'o' && (dot[2] | 32) == 'p' &&
-        (dot[3] | 32) == 'u' && (dot[4] | 32) == 's')
+    if (ext_is_ci(dot, ".opus"))
         return OVL_ID_OPUS;
     return 0;
 }
