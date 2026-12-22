@@ -49,7 +49,7 @@ typedef struct {                     /* directory cursor */
 struct fs_file {
     const vol_t *v;
     uint32_t first, clus, cidx, size, pos;
-    int contig, used;
+    int contig, used;           /* 1 open, 2 volume gone (until fs_close) */
 };
 
 static vol_t s_vol[FS_VOLUMES];
@@ -189,8 +189,10 @@ void fs_target_unmount(int idx)
 {
     if (idx >= 0 && idx < FS_VOLUMES) {
         for (unsigned i = 0; i < sizeof s_files / sizeof s_files[0]; i++)
-            if (s_files[i].v == &s_vol[idx])
-                s_files[i].used = 0;
+            if (s_files[i].v == &s_vol[idx] && s_files[i].used)
+                s_files[i].used = 2;    /* dead, but not reusable: its
+                                         * owner still holds the pointer
+                                         * and must not read a new file */
         s_vol[idx].type = 0;
         s_sec_vol = NULL;
         s_lc_v = NULL;
@@ -703,7 +705,7 @@ static long fs_read_body(fs_file_t *f, void *buf, unsigned long cap)
     uint8_t *o = buf;
     unsigned long n = 0;
 
-    if (!f || !f->used || (!buf && cap))
+    if (!f || f->used != 1 || (!buf && cap))
         return FS_ERR_ARG;
     while (n < cap && f->pos < f->size) {
         uint32_t cl = f->v->spc * 512u, want = f->pos / cl, off = f->pos % 512u, k;
@@ -764,12 +766,12 @@ static long fs_read_body(fs_file_t *f, void *buf, unsigned long cap)
 
 long fs_file_size(fs_file_t *f)
 {
-    return f && f->used ? (long)f->size : FS_ERR_ARG;
+    return f && f->used == 1 ? (long)f->size : FS_ERR_ARG;
 }
 
 long fs_seek(fs_file_t *f, long offset)
 {
-    if (f == NULL || !f->used || offset < 0)
+    if (f == NULL || f->used != 1 || offset < 0)
         return FS_ERR_ARG;
     if (offset > (long)f->size)
         offset = (long)f->size;   /* legal; reads past end report EOF */
