@@ -493,8 +493,13 @@ static void csw(uint32_t tag, uint32_t residue, uint8_t status)
 
     while (s.in_halt && !s.exit)
         poll();
-    if (s.exit || !s.configured)                     /* unplugged or bus reset */
+    /* Unplugged, bus reset, or a BOT reset while the halt was pending: the
+     * command is gone, and a CSW now would answer the host's next CBW. */
+    if (s.exit || !s.configured || s.in_abort == 2)
         return;
+    /* The CLEAR_FEATURE that ended the halt is done with: the host reads
+     * this CSW next, and an EP0 request meanwhile must not drop it. */
+    s.in_abort = 0;
     ep_in(1, w, 13);
 }
 
