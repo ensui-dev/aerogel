@@ -35,7 +35,7 @@ void usb_dwc2_stop(void);
  * [23:20] what a READ(10) data phase survived: 20 bus reset (command dropped,
  * the host re-sends it), 21 VBUS dip under 20 ms (ignored), 22 host stopped
  * reading (bulk-in stalled, CSW status 1), 23 host reset the bulk-in pipe or
- * the BOT. */
+ * the BOT. Bit 24: the link enumerated at high speed. */
 extern uint32_t usb_msc_diag;
 
 #define USB_MAX_LUNS 2
