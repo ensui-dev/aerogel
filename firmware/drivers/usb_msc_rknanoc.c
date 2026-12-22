@@ -17,6 +17,7 @@
 #include "usb_msc.h"
 #include "fs.h"                      /* fs_pump */
 #include "../services/scratch.h"
+#include "../services/log.h"         /* log_now_ms */
 
 #define OTG(off)    (*(volatile uint32_t *)(0x60080000u + (off)))
 #define DIEPCTL(n)  OTG(0x900u + (n) * 0x20u)
@@ -368,6 +369,7 @@ static void poll(void)
 
         OTG(GINTSTS) = INT_ENUM;
         s.mps = (OTG(DSTS) & 6u) == 0u ? 512u : 64u;
+        usb_msc_diag = (usb_msc_diag & ~(1u << 24)) | (uint32_t)(s.mps == 512u) << 24;
         pk = (1u << (((h3 & 0x7Fu) >> 4) + 4u)) - 1u;
         xf = (1u << ((h3 & 15u) + 11u)) - 1u;
         m = s.mps * pk;
@@ -643,6 +645,11 @@ static void debounce_hold(void)
     }
 }
 
+/* 1 = full speed only: the host probe and the CDC console (64-byte bulk)
+ * keep it. usb_msc_run() clears it for the session and sets it again if
+ * high speed never configures. */
+static int s_fs = 1;
+
 static void core_init(void)
 {
     uint32_t depth;
@@ -656,10 +663,10 @@ static void core_init(void)
     rk_delay_us(10000);
     OTG(PCGCCTL) = 0;
     OTG(GAHBCFG) |= 0x80u;
-    /* ponytail: forced full speed (64-byte bulk, ~1 MB/s): the AHB clock
-     * is the uncalibrated boot clock, below what high speed needs. Drop
-     * the |1 once the PLL is set up (the reference runs high speed). */
-    OTG(DCFG) = (OTG(DCFG) & ~0x7F3u) | 1u;
+    /* DevSpd 0 = high speed (falls back to full speed on an FS port),
+     * 1 = full speed only. The AP runs from the 200 MHz APLL, so high speed
+     * works (usb_dac_rknanoc.c already uses it); see s_fs. */
+    OTG(DCFG) = (OTG(DCFG) & ~0x7F3u) | (uint32_t)s_fs;
 
     s.dedicated = (int)((OTG(GHWCFG4) >> 25) & 1u);
     depth = OTG(GHWCFG3) >> 16;
@@ -731,6 +738,7 @@ int usb_msc_run(const usb_lun_t *luns, unsigned nluns, int (*user_exit)(void),
                 uint32_t *rd_sectors, uint32_t *wr_sectors)
 {
     static uint32_t cbw[8];
+    unsigned long t0;
     int ret;
 
     if (scratch_claim(SCRATCH_OWNER_USB) == NULL)
@@ -746,6 +754,7 @@ int usb_msc_run(const usb_lun_t *luns, unsigned nluns, int (*user_exit)(void),
     }
     *rd_sectors = *wr_sectors = 0;
 
+    s_fs = 0;                                        /* try high speed */
     hw_on();
     core_init();
     for (int i = 0; !(OTG(GINTSTS) & INT_RESET); i++) {
@@ -763,17 +772,29 @@ int usb_msc_run(const usb_lun_t *luns, unsigned nluns, int (*user_exit)(void),
         }
         rk_delay_us(1000);
     }
+    t0 = log_now_ms();
     while (!s.exit) {
         const uint8_t *b = (const uint8_t *)cbw;
         int n;
 
         if (!s.configured || s.out_halt) {
             poll();
+            /* High speed that stays unconfigured for 5 s (port, hub or
+             * cable trouble): reconnect once at full speed, as the USB DAC
+             * driver does. */
+            if (s.configured) {
+                t0 = log_now_ms();
+            } else if (!s_fs && log_now_ms() - t0 > 5000ul) {
+                s_fs = 1;
+                core_init();
+            }
             continue;
         }
         n = ep_out(cbw, 31);
-        if (n < 0)
+        if (n < 0) {
+            t0 = log_now_ms();       /* unconfigured from now, not from t0 */
             continue;
+        }
         if (n != 31 || cbw[0] != 0x43425355u || b[13] >= s.nluns ||   /* "USBC" */
             (b[12] & 0x7Fu) || b[14] - 1u > 15u) {
             DIEPCTL(1) |= EP_STALL;                  /* invalid CBW: wait for */
@@ -786,6 +807,7 @@ int usb_msc_run(const usb_lun_t *luns, unsigned nluns, int (*user_exit)(void),
     }
     ret = s.exit;
 out:
+    s_fs = 1;
     usb_dwc2_stop();
     scratch_release(SCRATCH_OWNER_USB);
     return ret;

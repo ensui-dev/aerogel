@@ -31,7 +31,8 @@ int usb_host_seen(void);
 void usb_dwc2_stop(void);
 
 /* Last session: [7:0] last SCSI opcode, [15:8] last START STOP byte 4,
- * [19:16] GINTSTS bits 10..13 ever seen (early suspend, suspend, reset, enum). */
+ * [19:16] GINTSTS bits 10..13 ever seen (early suspend, suspend, reset, enum).
+ * Bit 24: the link enumerated at high speed. */
 extern uint32_t usb_msc_diag;
 
 #define USB_MAX_LUNS 2
