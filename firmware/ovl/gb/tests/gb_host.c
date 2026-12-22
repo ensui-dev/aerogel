@@ -1,7 +1,7 @@
 /*
  * gb_host.c -- run the gb overlay on a PC (tests).
  *
- *   gb_host ROM FRAMES OUT.pgm [KEYS@FRAME ...] [@KEYFILE]
+ *   gb_host ROM FRAMES OUT.ppm [KEYS@FRAME ...] [@KEYFILE]
  *
  * Env SAV_IN loads cart RAM before the game starts (as the AP does) and
  * SAV_OUT dumps it after the run; STA_IN / STA_OUT do the same with the
@@ -9,8 +9,8 @@
  *
  * Feeds the ROM through a stdio codec_io (standing in for the file ring),
  * emulates FRAMES frames as fast as possible, and writes the last frame as a
- * 160x144 greyscale PGM (shade 0 = white). Optional KEYS@FRAME presses the
- * JOYPAD_* bits KEYS (hex) for 5 frames starting at FRAME.
+ * 160x144 RGB PPM (for GAME_FB_RGB565) or greyscale PGM (for legacy 2-bit).
+ * Optional KEYS@FRAME presses the JOYPAD_* bits KEYS (hex) for 5 frames starting at FRAME.
  * Build: cc -DOVL_HOST -Ifirmware -Ifirmware/player -Ifirmware/ovl/gb
  *        firmware/ovl/gb/tests/gb_host.c firmware/ovl/gb/ovl_gb.c
  */
@@ -22,11 +22,15 @@
 #include "ovl_abi.h"
 
 void gb_host_run(ovl_game_ctl_t *ctl, const ovl_svc_t *svc);
-extern const uint8_t *const gb_host_fb;
+extern const uint16_t *const gb_host_fb16;
 extern uint8_t *const gb_host_cram;
 uint8_t *gb_host_st(void);
 
 static FILE *s_f;
+static FILE *s_wav;
+static uint32_t s_wav_frames;
+static int32_t s_wav_peak;
+static double s_wav_sum_sq;
 static ovl_game_ctl_t s_ctl;
 #define MAX_PRESS 4096
 static long s_frames, s_press_at[MAX_PRESS];
@@ -49,6 +53,50 @@ static long h_size(void *c)
 }
 static void h_close(void *c) { (void)c; }
 static codec_io_t s_io = { 0, h_read, h_seek, h_tell, h_size, h_close };
+
+void gb_host_audio(const int16_t *pcm, uint32_t frames)
+{
+    uint32_t i;
+
+    if (!s_wav)
+        return;
+    fwrite(pcm, sizeof(int16_t) * 2u, frames, s_wav);
+    s_wav_frames += frames;
+    for (i = 0; i < frames * 2u; i++) {
+        int32_t v = pcm[i];
+        int32_t av = v < 0 ? -v : v;
+        if (av > s_wav_peak)
+            s_wav_peak = av;
+        s_wav_sum_sq += (double)v * (double)v;
+    }
+}
+
+static void wav_write_hdr(FILE *f, uint32_t rate, uint32_t frames)
+{
+    uint32_t data_bytes = frames * 4u;
+    uint32_t riff_size = 36u + data_bytes;
+    uint32_t byte_rate = rate * 4u;
+    uint8_t h[44];
+
+    memcpy(h + 0, "RIFF", 4);
+    h[4] = (uint8_t)riff_size; h[5] = (uint8_t)(riff_size >> 8);
+    h[6] = (uint8_t)(riff_size >> 16); h[7] = (uint8_t)(riff_size >> 24);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    h[16] = 16; h[17] = 0; h[18] = 0; h[19] = 0;
+    h[20] = 1; h[21] = 0; /* PCM */
+    h[22] = 2; h[23] = 0; /* stereo */
+    h[24] = (uint8_t)rate; h[25] = (uint8_t)(rate >> 8);
+    h[26] = (uint8_t)(rate >> 16); h[27] = (uint8_t)(rate >> 24);
+    h[28] = (uint8_t)byte_rate; h[29] = (uint8_t)(byte_rate >> 8);
+    h[30] = (uint8_t)(byte_rate >> 16); h[31] = (uint8_t)(byte_rate >> 24);
+    h[32] = 4; h[33] = 0; /* block align */
+    h[34] = 16; h[35] = 0; /* bits */
+    memcpy(h + 36, "data", 4);
+    h[40] = (uint8_t)data_bytes; h[41] = (uint8_t)(data_bytes >> 8);
+    h[42] = (uint8_t)(data_bytes >> 16); h[43] = (uint8_t)(data_bytes >> 24);
+    fseek(f, 0, SEEK_SET);
+    fwrite(h, 1, 44, f);
+}
 
 void gb_host_idle(void)
 {
@@ -115,7 +163,6 @@ static uint32_t now(void)
 int main(int argc, char **argv)
 {
     static const ovl_svc_t svc = { OVL_ABI, io_open, io_close, now };
-    const uint8_t *fb;
     FILE *o;
     clock_t t0;
     int i, x, y;
@@ -138,11 +185,22 @@ int main(int argc, char **argv)
         } else
             add_press(argv[i]);
     }
+    if (getenv("WAV_OUT")) {
+        s_wav = fopen(getenv("WAV_OUT"), "wb");
+        if (s_wav)
+            wav_write_hdr(s_wav, 22050u, 0u);
+    }
     t0 = clock();
     gb_host_run(&s_ctl, &svc);
-    printf("state %u error %u frames %u title '%s' cram %u misses %u (%.2f s)\n",
+    printf("state %u error %u frames %u title '%s' cram %u misses %u fmt %u (%.2f s)\n",
            s_ctl.state, s_ctl.error, s_ctl.frame, s_ctl.title, s_ctl.cram_size,
-           s_ctl.misses, (double)(clock() - t0) / CLOCKS_PER_SEC);
+           s_ctl.misses, s_ctl.fb_fmt, (double)(clock() - t0) / CLOCKS_PER_SEC);
+    if (s_wav) {
+        double rms = s_wav_frames ? __builtin_sqrt(s_wav_sum_sq / (double)(s_wav_frames * 2u)) : 0.0;
+        wav_write_hdr(s_wav, s_ctl.pcm_rate ? s_ctl.pcm_rate : 22050u, s_wav_frames);
+        fclose(s_wav);
+        printf("wav: frames %u peak %d rms %.1f\n", s_wav_frames, s_wav_peak, rms);
+    }
     if (getenv("SAV_OUT") && s_ctl.cram_size) {
         FILE *sf = fopen(getenv("SAV_OUT"), "wb");
 
@@ -159,16 +217,34 @@ int main(int argc, char **argv)
         fwrite(hdr, 1, s_ctl.st_size, sf);
         fclose(sf);
     }
-    fb = gb_host_fb;
-    if (!fb)
-        return 1;
     o = fopen(argv[3], "wb");
-    fprintf(o, "P5\n160 144\n255\n");
-    for (y = 0; y < 144; y++)
-        for (x = 0; x < 160; x++) {
-            unsigned v = (fb[y * 40 + x / 4] >> (6 - 2 * (x & 3))) & 3u;
-            fputc(255 - (int)v * 85, o);
-        }
+    if (!o)
+        return 1;
+    if (s_ctl.fb_fmt == GAME_FB_RGB565) {
+        const uint16_t *fb = gb_host_fb16;
+
+        fprintf(o, "P6\n160 144\n255\n");
+        for (y = 0; y < 144; y++)
+            for (x = 0; x < 160; x++) {
+                uint16_t p = fb[y * 160 + x];
+                unsigned r = (p >> 11) & 0x1Fu;
+                unsigned g = (p >> 5) & 0x3Fu;
+                unsigned b = p & 0x1Fu;
+
+                fputc((int)((r << 3) | (r >> 2)), o);
+                fputc((int)((g << 2) | (g >> 4)), o);
+                fputc((int)((b << 3) | (b >> 2)), o);
+            }
+    } else {
+        const uint8_t *fb = (const uint8_t *)gb_host_fb16;
+
+        fprintf(o, "P5\n160 144\n255\n");
+        for (y = 0; y < 144; y++)
+            for (x = 0; x < 160; x++) {
+                unsigned v = (fb[y * 40 + x / 4] >> (6 - 2 * (x & 3))) & 3u;
+                fputc(255 - (int)v * 85, o);
+            }
+    }
     fclose(o);
     return s_ctl.state == GAME_ST_DONE ? 0 : 1;
 }

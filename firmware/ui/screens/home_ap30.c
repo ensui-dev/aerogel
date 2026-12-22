@@ -32,7 +32,7 @@ static const char *const k_label[HOME_ROWS] = {
 };
 static const char *const k_caption[HOME_ROWS] = {
     0, "Artists, albums, songs", "Browse folders",
-    "Sound, display, system", "Game Boy (Games folder)",
+    "Sound, display, system", "Game Boy / Color (Games)",
 };
 
 void home_ap30_set_actions(const home_ap30_actions_t *a)

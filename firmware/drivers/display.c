@@ -280,3 +280,10 @@ void display_blit_span(int x, int y, int w, const uint16_t *src)
     for (i = x0; i <= x1; i++)
         display_fb[y][i] = src[skip++];
 }
+
+void *display_fb_raw(uint32_t *bytes)
+{
+    if (bytes != 0)
+        *bytes = (uint32_t)sizeof display_fb;
+    return (void *)&display_fb[0][0];
+}

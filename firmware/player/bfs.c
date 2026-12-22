@@ -63,6 +63,59 @@ static bfs_svc_t s_pre;                  /* pre-opened next track, or io=0 */
 static char      s_pre_path[BFS_PATH_MAX];
 static int       s_pre_valid;
 
+/* Optional demand-paged 4 KiB L2 cache backed by caller-owned idle RAM.
+ * Serves Core B's 2 KiB sub-window (BFS_PC_WIN) so its file-ring tail stays free. */
+#define BFS_PC_PAGE 4096u
+#define BFS_PC_WIN  2048u
+static uint8_t  *s_pc_data;
+static uint32_t *s_pc_tag;
+static uint16_t *s_pc_len;
+static uint8_t  *s_pc_ref;
+static uint32_t  s_pc_slots;
+static uint32_t  s_pc_hand;
+
+static void copy_to_ring(uint32_t ring_base, const uint8_t *src, uint32_t n)
+{
+    uint32_t i;
+
+    if ((((ring_base | (uint32_t)(uintptr_t)src | n) & 3u) == 0u)) {
+        volatile uint32_t *d32 = (volatile uint32_t *)(uintptr_t)ring_base;
+        const uint32_t *s32 = (const uint32_t *)src;
+        uint32_t w = n >> 2;
+
+        for (i = 0; i < w; i++)
+            d32[i] = s32[i];
+    } else {
+        volatile uint8_t *d8 = (volatile uint8_t *)(uintptr_t)ring_base;
+
+        for (i = 0; i < n; i++)
+            d8[i] = src[i];
+    }
+}
+
+void bfs_set_page_cache(void *buf, uint32_t bytes)
+{
+    uint32_t slots, i;
+
+    if (buf == 0 || bytes < BFS_PC_PAGE + 8u) {
+        s_pc_slots = 0u;
+        s_pc_data = 0;
+        return;
+    }
+    slots = bytes / (BFS_PC_PAGE + 8u);
+    s_pc_data = (uint8_t *)buf;
+    s_pc_tag = (uint32_t *)(s_pc_data + slots * BFS_PC_PAGE);
+    s_pc_len = (uint16_t *)(s_pc_tag + slots);
+    s_pc_ref = (uint8_t *)(s_pc_len + slots);
+    for (i = 0; i < slots; i++) {
+        s_pc_tag[i] = 0xFFFFFFFFu;
+        s_pc_len[i] = 0u;
+        s_pc_ref[i] = 0u;
+    }
+    s_pc_hand = 0u;
+    s_pc_slots = slots;
+}
+
 static void dmb(void)
 {
 #if defined(__arm__) || defined(__thumb__)
@@ -131,6 +184,86 @@ static void poll_svc(bfs_svc_t *s)
 
     if (s->io == 0)
         return;
+
+    /* Demand-paged L2 mode (game sessions): read 4 KiB from SD per miss and
+     * serve the requested 2 KiB window to Core B, skipping 32 KiB read-ahead. */
+    if (s == &s_cur && s_pc_slots > 0u) {
+        uint32_t to, page_off, i, got = 0u;
+        uint8_t *src = 0;
+
+        if (CTRL[w[W_SEEK_SEQ]] == CTRL[w[W_SEEK_ACK]])
+            return;
+        to = CTRL[w[W_SEEK_TO]];
+        page_off = to & ~(BFS_PC_PAGE - 1u);
+        for (i = 0; i < s_pc_slots; i++) {
+            if (s_pc_tag[i] == page_off) {
+                s_pc_ref[i] = 1u;
+                got = s_pc_len[i];
+                src = s_pc_data + i * BFS_PC_PAGE;
+                break;
+            }
+        }
+        if (src == 0) {
+            uint32_t v = s_pc_hand;
+            unsigned long t0;
+
+            while (s_pc_ref[v] != 0u) {
+                s_pc_ref[v] = 0u;
+                v++;
+                if (v >= s_pc_slots)
+                    v = 0u;
+            }
+            s_pc_hand = (v + 1u >= s_pc_slots) ? 0u : (v + 1u);
+            src = s_pc_data + v * BFS_PC_PAGE;
+            t0 = (s_clock != 0) ? s_clock() : 0;
+            if (cio_seek(s->io, (long)page_off) != (long)page_off) {
+                CTRL[w[W_OPEN]] = 0;
+                dmb();
+                CTRL[w[W_SEEK_ACK]] = CTRL[w[W_SEEK_SEQ]];
+                dmb();
+                return;
+            }
+            while (got < BFS_PC_PAGE) {
+                long r = cio_read(s->io, src + got, (long)(BFS_PC_PAGE - got));
+
+                if (r < 0) {
+                    CTRL[w[W_OPEN]] = 0;
+                    dmb();
+                    CTRL[w[W_SEEK_ACK]] = CTRL[w[W_SEEK_SEQ]];
+                    dmb();
+                    return;
+                }
+                if (r == 0)
+                    break;
+                got += (uint32_t)r;
+            }
+            if (s_clock != 0 && s_clock() - t0 > s_rd_max)
+                s_rd_max = s_clock() - t0;
+            if (got > 0u) {
+                s_pc_tag[v] = page_off;
+                s_pc_len[v] = (uint16_t)got;
+                s_pc_ref[v] = 1u;
+            }
+        }
+        {
+            uint32_t sub_off = to & ~(BFS_PC_WIN - 1u);
+            uint32_t in_off = sub_off - page_off;
+            uint32_t send = (got > in_off) ? (got - in_off) : 0u;
+
+            if (send > BFS_PC_WIN)
+                send = BFS_PC_WIN;
+            if (send > 0u)
+                copy_to_ring(ring_base, src + in_off, send);
+            CTRL[w[W_BASE]] = sub_off;
+            CTRL[w[W_RD]] = 0u;
+            CTRL[w[W_WR]] = send;
+            CTRL[w[W_EOF]] = (got < BFS_PC_PAGE && in_off + send >= got) ? 1u : 0u;
+        }
+        dmb();
+        CTRL[w[W_SEEK_ACK]] = CTRL[w[W_SEEK_SEQ]];
+        dmb();
+        return;
+    }
 
     /* 1. Apply a pending seek. B is quiesced until SEEK_ACK catches up.
      * The ring is re-based on the target's SECTOR (BASE = to & ~511) with
@@ -298,6 +431,8 @@ int bfs_promote(void)
 
 void bfs_close(void)
 {
+    s_pc_slots = 0u;
+    s_pc_data = 0;
     ring_close(&s_cur);
     ring_close(&s_pre);
     s_pre_valid = 0;

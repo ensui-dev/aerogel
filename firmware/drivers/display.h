@@ -175,4 +175,8 @@ void panel_init_sequence(void);
  */
 int panel_init_run_variant(int variant);
 
+/* Raw framebuffer base and byte size (used as an idle page cache while a
+ * fullscreen game streams directly to the panel). */
+void *display_fb_raw(uint32_t *bytes);
+
 #endif /* RECHORD_DISPLAY_H */

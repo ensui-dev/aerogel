@@ -118,7 +118,10 @@ static inline const char *ovl_name(uint32_t id)
  * (0 = deleted), 1 = st_size, 2 = cram_size, 3 = sequence number (newest is
  * highest), 4 = seconds played. */
 #define GAME_ST_HDR      8u
-#define GAME_ST_MAGIC    0x47425332u   /* "GBS2" */
+#define GAME_ST_MAGIC    0x47425333u   /* "GBS3" (Walnut-CGB) */
+
+#define GAME_FB_2BIT     0u
+#define GAME_FB_RGB565   1u
 
 #define GAME_ERR_ROM     1u    /* ROM could not be read                   */
 #define GAME_ERR_CART    2u    /* unsupported cartridge (mapper/checksum) */
@@ -137,8 +140,7 @@ typedef struct
     volatile uint32_t frame;            /* B: frames emulated               */
     volatile uint32_t shown;            /* B: frames actually drawn (skipped */
                                         /*    frames leave the picture)      */
-    volatile uint32_t fb;               /* B: 2-bit packed 160x144 frame,   */
-                                        /*    4 px per byte, MSB first      */
+    volatile uint32_t fb;               /* B: frame buffer (format in fb_fmt) */
     volatile uint32_t cram;             /* B: cart RAM address              */
     volatile uint32_t cram_size;        /* B: bytes (0 = no battery save)   */
     volatile uint32_t cram_gen;         /* B: bumps on every cart RAM write */
@@ -150,7 +152,16 @@ typedef struct
     volatile uint32_t st_size;          /*    emulator state, cart RAM)     */
     volatile uint32_t restore;          /* AP: 1 = st was loaded, resume it */
     volatile uint32_t reset;            /* AP: 1 = restart the cartridge    */
+    volatile uint32_t fb_fmt;           /* B: GAME_FB_* (0=2-bit, 1=RGB565) */
+    volatile uint32_t pcm;              /* B: interleaved int16 stereo ring */
+    volatile uint32_t pcm_frames;       /* B: ring capacity in frames (pow2)*/
+    volatile uint32_t pcm_rate;         /* B: sample rate Hz (0 = silent)   */
+    volatile uint32_t pcm_wr;           /* B: monotonic frames written      */
+    volatile uint32_t pcm_rd;           /* AP: monotonic frames consumed    */
 } ovl_game_ctl_t;
+
+_Static_assert(sizeof(ovl_game_ctl_t) <= 256u,
+               "ovl_game_ctl_t exceeds 256 bytes");
 
 /* PNG cover control block (png.bin), at OVL_GAME_CTL. The AP zeroes it, sets
  * off/len and state = ART_ST_BUSY, then sends IPC_C_GAME with ARG =

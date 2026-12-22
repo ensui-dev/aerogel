@@ -42,6 +42,7 @@
 #include "player/bfs.h"
 #include "player/ovl_abi.h"
 #include "drivers/usb_msc.h"
+#include "vol_range.h"
 #include <stdio.h>
 #include "game_ap.h"
 
@@ -245,34 +246,49 @@ static int confirm(const char *q, const char *sub)
     return menu(q, sub, yn, 2, 0) == 1;
 }
 
-/* 160x144 2-bit frame -> 240x216 on the panel: each source pixel pair
- * (a, b) becomes a, a, b; each source row pair r0, r1 becomes r0, r0, r1. */
-static void draw(const uint8_t *fb)
+/* 160x144 -> 240x216 on the panel: each source pixel pair (a, b) becomes
+ * a, a, b; each source row pair r0, r1 becomes r0, r0, r1.
+ * Supports RGB565 (Walnut-CGB) and legacy 2-bit packed framebuffers. */
+static void draw(const void *fb, uint32_t fb_fmt)
 {
     int y;
 
     display_stream_begin(GAME_X0, 0, GAME_X0 + 239, 215);
     for (y = 0; y < 216; y++) {
-        const uint8_t *row = fb + (y * 2 / 3) * (OVL_GAME_W / 4);
-        int b;
+        int sy = y * 2 / 3;
 
-        for (b = 0; b < OVL_GAME_W / 4; b++) {
-            unsigned v = row[b];
-            uint16_t p0 = k_shade[v >> 6], p1 = k_shade[(v >> 4) & 3u];
-            uint16_t p2 = k_shade[(v >> 2) & 3u], p3 = k_shade[v & 3u];
+        if (fb_fmt == GAME_FB_RGB565) {
+            const uint16_t *row = (const uint16_t *)fb + sy * OVL_GAME_W;
+            int x;
 
-            panel_io_send_pixel(p0);
-            panel_io_send_pixel(p0);
-            panel_io_send_pixel(p1);
-            panel_io_send_pixel(p2);
-            panel_io_send_pixel(p2);
-            panel_io_send_pixel(p3);
+            for (x = 0; x < OVL_GAME_W; x += 2) {
+                uint16_t p0 = row[x], p1 = row[x + 1];
+
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p1);
+            }
+        } else {
+            const uint8_t *row = (const uint8_t *)fb + sy * (OVL_GAME_W / 4);
+            int b;
+
+            for (b = 0; b < OVL_GAME_W / 4; b++) {
+                unsigned v = row[b];
+                uint16_t p0 = k_shade[v >> 6], p1 = k_shade[(v >> 4) & 3u];
+                uint16_t p2 = k_shade[(v >> 2) & 3u], p3 = k_shade[v & 3u];
+
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p0);
+                panel_io_send_pixel(p1);
+                panel_io_send_pixel(p2);
+                panel_io_send_pixel(p2);
+                panel_io_send_pixel(p3);
+            }
         }
-        if ((y & 31) == 31) {
+        if ((y & 3) == 3)
             bfs_poll();                 /* Core B may be waiting on a page */
-            if (s_keys_out)             /* keep reading the buttons */
-                *s_keys_out = joy_of(key_scan());
-        }
+        if ((y & 31) == 31 && s_keys_out)
+            *s_keys_out = joy_of(key_scan());
     }
 }
 
@@ -495,15 +511,40 @@ static int slot_pick(ovl_game_ctl_t *c)
     }
 }
 
+static void draw_vol_bar(int show)
+{
+    int y, x, fill = 0;
+
+    if (show)
+        fill = vol_pct_of(player_get_volume()) * DISPLAY_H / 100;
+    display_stream_begin(DISPLAY_W - 8, 0, DISPLAY_W - 3, DISPLAY_H - 1);
+    for (y = 0; y < DISPLAY_H; y++) {
+        uint16_t col = !show ? COL_BG : (y >= DISPLAY_H - fill ? COL_ACC : 0x2104u);
+
+        for (x = 0; x < 6; x++)
+            panel_io_send_pixel(col);
+    }
+}
+
+static void cache_on(void)
+{
+    uint32_t bytes;
+    void *fb = display_fb_raw(&bytes);
+
+    bfs_set_page_cache(fb, bytes);
+}
+
 /* Ask Core B to hold between frames and wait until it does. */
 static void hold(ovl_game_ctl_t *c)
 {
     unsigned long t0 = log_now_ms();
 
+    ipc_b_game_audio_stop();
     c->keys = 0;
     c->pause = 1u;
     while (c->state == GAME_ST_RUN && log_now_ms() - t0 < 500UL)
         bfs_poll();
+    bfs_set_page_cache(0, 0);
 }
 
 /* ---- the game ------------------------------------------------------------------ */
@@ -533,7 +574,7 @@ void game_run(const char *rom)
     ovl_game_ctl_t *c = (ovl_game_ctl_t *)OVL_GAME_CTL;
     char sav[32], title[20];
     const char *name;
-    unsigned long t0, now, key_ms = 0, gen_ms = 0;
+    unsigned long t0, now, key_ms = 0, gen_ms = 0, vol_ms = 0;
     uint32_t shown = 0, saved_gen = 0, seen_gen = 0, base_s = 0, base_f = 0;
     int rc, has_sav = 0, end = END_QUIT, save_failed = 0, cable;
     long secs;
@@ -617,8 +658,11 @@ void game_run(const char *rom)
     wait_keys_up();
     display_clear(COL_BG);
     display_flush_rows(0, DISPLAY_H - 1);
-    if (end != END_NOSAVE)
+    if (end != END_NOSAVE) {
+        cache_on();
+        (void)ipc_b_game_audio_start(c->pcm, c->pcm_frames, c->pcm_rate);
         c->go = 1u;
+    }
 
     while (end != END_NOSAVE) {
         bfs_poll();
@@ -627,6 +671,13 @@ void game_run(const char *rom)
             int r;
 
             key_ms = now;
+            if (ipc_b_game_audio_poll()) {
+                draw_vol_bar(1);
+                vol_ms = now ? now : 1UL;
+            } else if (vol_ms && now - vol_ms >= 1500UL) {
+                draw_vol_bar(0);
+                vol_ms = 0;
+            }
             c->keys = joy_of(key_scan());
             if (usb_cable() != cable) {
                 /* Plugging in can also blip the Power line: the cable wins. */
@@ -677,6 +728,9 @@ void game_run(const char *rom)
             keys_reset();
             display_clear(COL_BG);
             display_flush_rows(0, DISPLAY_H - 1);
+            cache_on();
+            (void)ipc_b_game_audio_start(c->pcm, c->pcm_frames, c->pcm_rate);
+            vol_ms = 0;
             shown = 0;                  /* repaint the picture at once */
             c->pause = 0;
             continue;
@@ -686,7 +740,7 @@ frame:
             break;
         if (c->shown != shown) {
             shown = c->shown;
-            draw((const uint8_t *)(uintptr_t)c->fb);
+            draw((const void *)(uintptr_t)c->fb, c->fb_fmt);
         }
         /* Battery save: once the game has left its RAM alone for 2 s. */
         if (has_sav) {

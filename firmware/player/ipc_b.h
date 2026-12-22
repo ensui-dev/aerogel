@@ -276,6 +276,10 @@ int ipc_b_set_eq(int enabled, const eq_curve_t *curve);
 int ipc_b_game_start(const char *rom);
 /* Ask the game to quit, wait (bounded) for Core B, close the ring. */
 void ipc_b_game_stop(void);
+/* Game Boy APU PCM output on the AP CS43131 DAC + live volume wheel. */
+int  ipc_b_game_audio_start(uint32_t pcm_base, uint32_t pcm_frames, uint32_t rate);
+void ipc_b_game_audio_stop(void);
+int  ipc_b_game_audio_poll(void);
 
 /* PNG cover (art_png.c): decode the PNG at byte `off` of `path` on Core B
  * (png.bin) into `dst`, 112x112 RGB565. Only while nothing plays: returns
