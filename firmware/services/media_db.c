@@ -81,7 +81,17 @@ static int read_hdr(int which, media_hdr_t *h)
  * with its own crc field zeroed (so it can cover itself). */
 static int verify_hdr(int which, const media_hdr_t *h)
 {
+#ifdef BOARD_AP30
+    /* Through the read-ahead buffer: 16 KiB per card command instead of one
+     * command per sector (its window is gone afterwards). */
+#define VBUF   RA_BUF
+#define VBYTES RA_BYTES
+    s_ra_len = 0;
+#else
     uint8_t buf[512];
+#define VBUF   buf
+#define VBYTES sizeof buf
+#endif
     fs_file_t *f = fs_open_read(media_db_slot_path(which));
     uint32_t left = h->count * MEDIA_REC_BYTES, crc = 0;
     media_hdr_t hz = *h;
@@ -94,12 +104,12 @@ static int verify_hdr(int which, const media_hdr_t *h)
         return 0;
     }
     while (left) {
-        unsigned want = left < sizeof buf ? left : (unsigned)sizeof buf;
+        unsigned want = left < VBYTES ? left : (unsigned)VBYTES;
 
-        n = fs_read(f, buf, want);
+        n = fs_read(f, VBUF, want);
         if (n <= 0 || (unsigned)n > want)
             break;
-        crc = crc32(buf, (uint32_t)n, crc);
+        crc = crc32(VBUF, (uint32_t)n, crc);
         left -= (uint32_t)n;
     }
     fs_close(f);
