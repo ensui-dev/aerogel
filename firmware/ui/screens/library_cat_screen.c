@@ -19,6 +19,7 @@
 #include "../../services/media_db.h"
 #include "../../services/media_query.h"
 #include "../../services/library_extras.h"
+#include "../../services/scratch.h"
 
 /* Rows that fit between the list top and the footer row; page == window. */
 static int cat_rows(void)
@@ -174,7 +175,15 @@ static unsigned cat_total(void)
 
 static void cat_on_enter(void)
 {
-    (void)cat_query_init();
+    /* Uncovered (Now Playing, Quick settings, the screen going dark and on
+     * again) or just built by library_cat_open(): the list is still this
+     * screen's while media_query holds the region and the index is open;
+     * every mq_done() ends both. Favorites, Recent and Most played change
+     * without the index changing (a toggle in Quick settings, a play), so
+     * they are rebuilt every time, as before. */
+    if (cat_is_special(s_cat.cat) ||
+        scratch_owner() != SCRATCH_OWNER_INDEX || !media_db_is_open())
+        (void)cat_query_init();
     s_use_skin = theme_ui_load(THEME_UI_LIBRARY_CAT);
     s_source.count = (int)cat_total();
     if (s_use_skin)

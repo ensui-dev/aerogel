@@ -625,6 +625,7 @@ int media_db_open(void) { return FS_ERR_OPEN; }
 uint32_t media_db_count(void) { return 0u; }
 int media_db_get(uint32_t i, media_rec_t *out) { (void)i; (void)out; return FS_ERR_ARG; }
 void media_db_close(void) { }
+int media_db_is_open(void) { return 0; }
 
 /* ---- album art (theme `art` meter, services/art_pack.c) ------------------
  * The UI tests have no ARTPACK: report "no art", so the engine takes the
