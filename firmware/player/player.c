@@ -426,7 +426,7 @@ static int open_codec_only(const char *path)
     int rc;
 
     close_codec_only();
-    ipc_b_set_prescan(0);        /* a new open invalidates the old geometry */
+    ipc_b_set_prescan(0, 0);     /* a new open invalidates the old geometry */
 
     c = codec_registry_find(path);
     if (c == 0) {
@@ -560,11 +560,11 @@ static int open_codec_only(const char *path)
 
         mem_zero(&pi, (unsigned)sizeof pi);
         if (c->prescan_info(codec_state(), &pi) == 1)
-            ipc_b_set_prescan(&pi);
+            ipc_b_set_prescan(&pi, path);
         else
-            ipc_b_set_prescan(0);
+            ipc_b_set_prescan(0, 0);
     } else {
-        ipc_b_set_prescan(0);   /* codec has nothing to share */
+        ipc_b_set_prescan(0, 0); /* codec has nothing to share */
     }
     return PLAYER_OK;
 }
