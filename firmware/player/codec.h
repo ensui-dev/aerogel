@@ -101,7 +101,8 @@ typedef struct
  * Vorbis comments for flac; see tags.h). Every field is NUL-terminated and
  * EMPTY when the file carries no such tag — "no tags" is not an error, it
  * just leaves the fallbacks (filename for the title) in charge. `track` is
- * the tag track number, 0 = unknown. */
+ * the tag track number, 0 = unknown; `disc` the disc number, 0 = unknown
+ * (last, so an overlay built before it still fills the fields above). */
 typedef struct
 {
     char title[64];
@@ -113,6 +114,7 @@ typedef struct
     char label[16];
     int  track;
     int  year;      /* 0 = unknown/invalid (the UI shows "Undefined") */
+    int  disc;
 } codec_meta_t;
 
 /* Stream geometry a decoder learns while opening (see codec_t.prescan_info).

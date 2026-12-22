@@ -55,7 +55,7 @@ typedef struct media_rec {
     char     composer[MEDIA_TEXT_MAX];
     char     genre[16];
     char     label[16];
-    uint16_t track_no;
+    uint16_t track_no;              /* disc * 1000 + track (disc 0 = untagged) */
     uint16_t year;                  /* 0 = unknown -> the views show "Undefined" */
     uint32_t duration_ms;
     uint32_t size;                  /* file bytes at scan time (0 = unknown)  */

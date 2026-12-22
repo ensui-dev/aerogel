@@ -101,6 +101,16 @@ static int s_adc = 1023, s_power, s_cable;
 static uint32_t s_user;              /* user volume start, 0 = unknown */
 static char s_emmc[32], s_usb[32] = "plug in", s_sd[32];
 static int s_sd_in = -1;
+/* Card detect is one GPIO read with a weak pull-up, and it glitches (field
+ * report: waking the screen made a playing card read as removed). A change
+ * counts only after it has held for SD_CD_MS; until then nothing touches the
+ * card. A card that is in but did not mount is retried every SD_RETRY_MS, up
+ * to SD_RETRIES times, instead of staying empty until a reboot. */
+#define SD_CD_MS     250u
+#define SD_RETRY_MS  2000u
+#define SD_RETRIES   5
+static unsigned s_sd_cd_ms, s_sd_retry_ms;
+static unsigned char s_sd_cd_wait, s_sd_tries;
 static int s_volume_seen;            /* last volume persisted (see loop) */
 static unsigned s_cable_edge_ms = 0x80000000u; /* last VBUS change (ap_ms) */
 static const ui_screen_t usb_choice_screen;    /* defined with the chooser */
@@ -2705,11 +2715,29 @@ void ap_ui_loop(void)
 #endif
         cable = usb_cable();
 
-        if (sd_present() != s_sd_in) {   /* card inserted / removed */
+        if (sd_present() == s_sd_in) {
+            s_sd_cd_wait = 0;
+        } else if (!s_sd_cd_wait) {
+            s_sd_cd_wait = 1;           /* changed: wait until it holds */
+            s_sd_cd_ms = now;
+        } else if ((unsigned)(now - s_sd_cd_ms) >= SD_CD_MS) {
+            s_sd_cd_wait = 0;           /* card inserted / removed */
             s_sd_in = sd_present();
+            log_printf("sd: card %s", s_sd_in ? "in" : "out");
             if (s_sd_in)
                 panel_io_delay_ms(300);  /* let the contacts settle */
             sd_probe();
+            s_sd_tries = 0;
+            s_sd_retry_ms = now;
+            if (!s_screen_off)
+                ui_invalidate_all();
+        }
+        if (s_sd_in == 1 && sd_sectors() == 0u && s_sd_tries < SD_RETRIES &&
+            (unsigned)(now - s_sd_retry_ms) >= SD_RETRY_MS) {
+            s_sd_tries++;
+            s_sd_retry_ms = now;
+            sd_probe();
+            log_printf("sd: retry %d: %s", s_sd_tries, s_sd);
             if (!s_screen_off)
                 ui_invalidate_all();
         }

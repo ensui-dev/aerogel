@@ -178,6 +178,10 @@ static void ilst_item(mp4_t *m, uint32_t type, long body, long end, codec_meta_t
         if (n >= 4)
             meta->track = be16(v + 2);
         break;
+    case FOURCC('d', 'i', 's', 'k'):
+        if (n >= 4)
+            meta->disc = be16(v + 2);
+        break;
     default:
         break;
     }

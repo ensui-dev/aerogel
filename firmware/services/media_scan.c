@@ -269,7 +269,10 @@ static int add_file(const char *rel, uint32_t size, uint32_t mtime)
     norm_field(r.composer, sizeof r.composer, meta.composer);
     norm_field(r.genre, sizeof r.genre, meta.genre);
     norm_field(r.label, sizeof r.label, meta.label);
-    r.track_no = (uint16_t)(meta.track > 0 ? meta.track : 0);
+    /* Album order is disc, then track: the disc rides in the thousands
+     * (media_db.h), so a two-disc album sorts 1-1, 1-2, ... 2-1, not 1-1, 2-1. */
+    r.track_no = (uint16_t)((meta.track > 0 && meta.track < 1000 ? meta.track : 0) +
+                            (meta.disc > 0 && meta.disc < 65 ? meta.disc * 1000 : 0));
     r.year = (uint16_t)(meta.year >= 1000 && meta.year <= 9999 ? meta.year : 0);
     r.size = size;
     r.mtime = mtime;

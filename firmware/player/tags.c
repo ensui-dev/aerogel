@@ -201,6 +201,7 @@ static void meta_zero(codec_meta_t *m)
     m->album[0] = '\0';
     m->genre[0] = '\0';
     m->track = 0;
+    m->disc = 0;
 }
 
 static void rg_zero(codec_replaygain_t *rg)
@@ -502,6 +503,11 @@ static int id3_text(codec_io_t *io, const unsigned char *fh, long body,
             return 0;
         meta->track = parse_track_no(num);
         return TAG_HAVE_META;
+    } else if (fh[0] == 'T' && fh[1] == 'P' && fh[2] == 'O' && fh[3] == 'S') {
+        if (id3_text_narrow(num, (int)sizeof num, slab, n) <= 0)
+            return 0;
+        meta->disc = parse_track_no(num);       /* "1/2" -> 1 */
+        return TAG_HAVE_META;
     } else {
         return 0;                               /* a text frame we do not keep */
     }
@@ -563,7 +569,7 @@ int tags_read_id3v2_at(codec_io_t *io, long base, codec_meta_t *meta,
             /* "TT2" + 24-bit size -> "TIT2", flags 0 */
             static const char k22[][7] = {
                 "TT2IT2", "TP1PE1", "TALALB", "TCOCON", "TRKRCK",
-                "TYEYER", "TP2PE2", "TCMCOM", "TPBPUB", "TXXXXX"
+                "TYEYER", "TP2PE2", "TCMCOM", "TPBPUB", "TPAPOS", "TXXXXX"
             };
             unsigned k;
 
@@ -701,6 +707,9 @@ int tags_read_vorbis(codec_io_t *io, long offset, long length,
             else if (key_eq_n((const char *)slab, klen, "TRACKNUMBER")) {
                 meta->track = parse_track_no(val);
                 flags |= TAG_HAVE_META;
+                continue;
+            } else if (key_eq_n((const char *)slab, klen, "DISCNUMBER")) {
+                meta->disc = parse_track_no(val);
                 continue;
             } else {
                 continue;               /* a comment we do not keep */
