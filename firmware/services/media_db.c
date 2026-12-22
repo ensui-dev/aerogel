@@ -22,6 +22,20 @@ static uint32_t s_chunk_recs;         /* capacity of s_buf, in records      */
 static fs_file_t *s_rd;               /* open slot for media_db_get() */
 static uint32_t   s_rd_count;
 
+#ifdef BOARD_AP30
+/* Read-ahead for media_db_get() (issue #16). A library view walks every
+ * record; one record at a time cost one card command per 512 bytes (~5 s for
+ * 5800 tracks). 16 KiB at a time reads as a few multi-block commands. The
+ * buffer is RAM the boot loader used for its data (0x0304A000..0x03050000,
+ * issue #19): free once the loader has handed over, and only touched after
+ * the card is mounted. Above the apx window (ends 0x0304A000). */
+#ifndef RA_BUF                          /* host tests point it at a buffer */
+#define RA_BUF   ((uint8_t *)0x0304C000u)
+#endif
+#define RA_BYTES 0x4000u
+static uint32_t s_ra_off, s_ra_len;     /* file bytes held; len 0 = none */
+#endif
+
 /* CRC-32 (the same polynomial the store uses), bitwise on purpose: it runs on
  * a few hundred KB once per scan, not in any hot path. */
 static uint32_t crc32(const void *data, uint32_t len, uint32_t crc)
@@ -261,10 +275,29 @@ int media_db_get(uint32_t i, media_rec_t *out)
 
     if (s_rd == 0 || out == 0 || i >= s_rd_count)
         return FS_ERR_ARG;
+#ifdef BOARD_AP30
+    {
+        uint32_t off = MEDIA_HDR_BYTES + i * MEDIA_REC_BYTES;
+
+        if (off < s_ra_off || off + MEDIA_REC_BYTES > s_ra_off + s_ra_len) {
+            s_ra_len = 0;
+            s_ra_off = off & ~511u;     /* sector-aligned: bulk reads */
+            if (fs_seek(s_rd, (long)s_ra_off) < 0)
+                return FS_ERR_IO;
+            n = fs_read(s_rd, RA_BUF, RA_BYTES);
+            if (n < (long)(off - s_ra_off + MEDIA_REC_BYTES))
+                return FS_ERR_IO;
+            s_ra_len = (uint32_t)n;
+        }
+        memcpy(out, RA_BUF + (off - s_ra_off), MEDIA_REC_BYTES);
+        return FS_OK;
+    }
+#else
     if (fs_seek(s_rd, (long)(MEDIA_HDR_BYTES + i * MEDIA_REC_BYTES)) < 0)
         return FS_ERR_IO;
     n = fs_read(s_rd, out, MEDIA_REC_BYTES);
     return n == (long)MEDIA_REC_BYTES ? FS_OK : FS_ERR_IO;
+#endif
 }
 
 void media_db_close(void)
@@ -274,6 +307,9 @@ void media_db_close(void)
         s_rd = 0;
     }
     s_rd_count = 0;
+#ifdef BOARD_AP30
+    s_ra_len = 0;                       /* the next open may be another slot */
+#endif
 }
 
 int media_db_is_open(void)

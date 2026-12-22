@@ -293,8 +293,11 @@ int mq_names_init(int cat)
          * or every record of a long name added another copy */
         for (k = 0; k < s_count; k++) {
             const char *c = s_cells + k * s_cell;
-            size_t cl = strlen(c);
+            size_t cl;
 
+            if (c[0] != v[0])          /* most names differ at once (#16) */
+                continue;
+            cl = strlen(c);
             if (strncmp(c, v, cl) == 0 && (v[cl] == '\0' || cl == s_cell - 1u))
                 break;
         }

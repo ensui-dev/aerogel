@@ -111,7 +111,6 @@ static int s_sd_in = -1;
 #define SD_RETRIES   5
 extern unsigned sd_reinits;
 extern int sd_last_err;
-extern uint32_t sd_last_lba;
 static unsigned s_sd_reinits;
 static unsigned s_sd_cd_ms, s_sd_retry_ms;
 static unsigned char s_sd_cd_wait, s_sd_tries;
@@ -441,7 +440,18 @@ static const char *emmc_text(void) { return s_emmc; }
 /* SD row: size, type, bus width and the first volume's file system. */
 static void sd_probe(void)
 {
-    int r = sd_init();
+    int r;
+
+#ifdef BOARD_AP30
+    /* Hold the system DMA controller in reset (issue #19): Aerogel never uses
+     * it, the boot loader leaves it running (the stray writes near the old
+     * stack), and its descriptors may sit in the loader's data RAM that
+     * media_db now reuses. Before every mount, so before that first use. */
+    /* SYSDMA_SRST = 16: CRU soft-reset con 1, bit 0 (drivers/rknanoc.h
+     * cru_reset; that header clashes with rknano_i2s.h here). */
+    ((volatile uint32_t *)0x40180000u)[0x31] = 0x00010001u;
+#endif
+    r = sd_init();
 
     fs_target_unmount(1);
     if (r == -1) {
@@ -2738,8 +2748,7 @@ void ap_ui_loop(void)
         }
     if (sd_reinits != s_sd_reinits) {     /* the driver re-set-up the card */
         s_sd_reinits = sd_reinits;
-        log_printf("sd: reinit %u (err %d @%lu): %s", s_sd_reinits,
-                   sd_last_err, (unsigned long)sd_last_lba,
+        log_printf("sd: reinit %u err %d %s", s_sd_reinits, sd_last_err,
                    sd_sectors() ? "ok" : "lost");
     }
     if (s_sd_in == 1 && sd_sectors() == 0u && s_sd_tries < SD_RETRIES &&
@@ -2943,7 +2952,8 @@ void ap_ui_loop(void)
         /* live "Keys" row on the root menu: hardware check without a log */
         if ((s_key_adc - s_adc > 8 || s_adc - s_key_adc > 8 ||
              s_key_power != s_power) &&
-            !s_screen_off && ui_stack_depth() == 1) {
+            !s_screen_off && (ui_stack_depth() == 1 ||
+                              ui_top_screen() == &system_screen_entry)) {
             ui_invalidate_all();
         }
         s_adc = s_key_adc;

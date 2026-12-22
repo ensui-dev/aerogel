@@ -1,5 +1,25 @@
 # Aerogel changelog
 
+## v1.7.0-test2 (test build), 2026-12-22
+
+Same update steps as test1 below (the SD card files changed again).
+
+### Fixed
+
+- **The library opens much faster on big collections** (#16). Each list
+  read the whole index one 512-byte block per card command (about 5 s for
+  5,800 tracks); it now reads 16 KB at a time, and merging duplicate names
+  skips most comparisons at the first letter.
+
+### Under the hood
+
+- **Uses RAM the boot loader leaves behind** (#19): the read-ahead buffer
+  lives in the loader's old data area, which is free once Aerogel runs. The
+  system DMA controller, which Aerogel never uses but the loader leaves
+  running, is now held in reset so it cannot write there.
+- **Settings → System → Keys updates live**, to check what the buttons read
+  when two are held (#15).
+
 ## v1.7.0-test1 (test build), 2026-12-22
 
 A test build: it works on our player, but the SD card wake fix and the USB
