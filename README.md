@@ -73,7 +73,7 @@ on-chip RAM, and after v1.7.0 this is what is left:
 
 | Area | Size | Free |
 |---|---|---|
-| Main code (flashed) | 196 KB | about 400 bytes |
+| Main code (flashed) | 196 KB | about 120 bytes |
 | Second code window (flashed) | 20 KB | about 16 bytes |
 | SD-card code (`aerogel.apx`) | 35 KB | about 130 bytes |
 | Working RAM | 245 KB | about 400 bytes |

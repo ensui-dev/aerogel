@@ -16,7 +16,7 @@
  *   - keeps the battery save: /SD/.rechord/gb-<hash>.sav, written 2 s after
  *     the game stops changing its RAM, and again on quit;
  *   - keeps up to GAME_SLOTS checkpoints per game (whole emulator + cart
- *     RAM) in /SD/.rechord/gb-<hash>.st1..st5: a new one replaces the
+ *     RAM) in /SD/.rechord/gb-<hash>.cp1..cp5: a new one replaces the
  *     oldest; at launch the newest can be continued or any one picked;
  *   - a USB cable plugged in mid-game saves a checkpoint and leaves, so the
  *     UI's USB prompt comes up.
@@ -359,7 +359,9 @@ static uint32_t s_hdr[GAME_SLOTS][5];   /* slot headers, [0] != MAGIC = empty */
 
 static void slot_path(int i, char *out)
 {
-    char ext[5] = { '.', 's', 't', (char)('1' + i), 0 };
+    /* .cp, not the Peanut-GB era's .st: an old, smaller .stN file could not be
+     * rewritten in place with a Walnut-CGB checkpoint (files never grow). */
+    char ext[5] = { '.', 'c', 'p', (char)('1' + i), 0 };
 
     hidden_path(s_rom, ext, out);
 }

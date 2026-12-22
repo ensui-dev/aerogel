@@ -190,12 +190,13 @@ The decoder file `.rechord/codecs/gb.bin` must be on the card too.
 - The game's own save (for example SAVE in Pokémon's menu) is kept too,
   2 s after the game writes it and again when you quit.
 - Saves live in `.rechord/` on the card (`gb-<number>.sav` for the game's
-  own save, `.st1`-`.st5` for checkpoints), so the `Games` folder lists only
+  own save, `.cp1`-`.cp5` for checkpoints), so the `Games` folder lists only
   games.
-- Music stops while a game runs. There is no game sound yet.
+- Music stops while a game runs; the game plays its own sound, and the
+  volume wheel sets its level.
 - Only one button is read at a time (the buttons share one ADC line), so
   "hold Right and press A" sees only Right.
-- Game Boy Color-only games do not run.
+- Game Boy Color games (`.gbc`) run in colour.
 
 ## USB
 

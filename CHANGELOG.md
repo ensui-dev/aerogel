@@ -17,11 +17,13 @@ For multi-disc albums, run **Settings → System → Rebuild index** once.
 
 ### Fixed
 
-- **The SD card no longer disappears when you wake the screen.** A short
-  glitch on the card-detect line made the player re-start a card that was
-  playing, which stopped the music and could leave the card unmounted until
-  a reboot. The line must now stay changed for a quarter second, and a card
-  that is in but did not mount is tried again.
+- **The SD card no longer disappears when you wake the screen** ("no audio
+  renderer", then "empty index" until a reboot). A short power dip at wake
+  can reset the card, which then ignores every read. Now a failed read or
+  write sets the card up again and retries, so playback carries on; each
+  time is logged as `sd: reinit` in `/.rechord/LOG`. The card-detect line
+  must also stay changed for a quarter second before the player acts on it,
+  and a card that is in but did not mount is tried again.
 - **Multi-disc albums play disc by disc** (1-1, 1-2, ... 2-1) instead of
   1-1, 2-1, 1-2. Aerogel reads the disc number (`DISCNUMBER`, ID3 `TPOS`,
   MP4 `disk`). Run **Rebuild index** once so it reads your existing files.
@@ -39,9 +41,11 @@ For multi-disc albums, run **Settings → System → Rebuild index** once.
 ### Limitations
 
 - **Game Boy checkpoints made before v1.7.0 do not load** (the new emulator
-  saves a different state). In-game saves (`.sav`) are kept.
+  saves a different state). In-game saves (`.sav`) are kept. New
+  checkpoints are `.cp1`-`.cp5` in `.rechord/`; the old `.st1`-`.st5` files
+  can be deleted.
 - **Disc order needs disc tags.** Files without one sort as before.
-- **Memory is full again** (about 400 bytes of main code left).
+- **Memory is full again** (about 120 bytes of main code left).
 
 ## v1.6.0, 2026-12-18
 
