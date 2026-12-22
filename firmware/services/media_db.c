@@ -21,6 +21,7 @@ static uint32_t s_chunk_recs;         /* capacity of s_buf, in records      */
 
 static fs_file_t *s_rd;               /* open slot for media_db_get() */
 static uint32_t   s_rd_count;
+static media_hdr_t s_ok;              /* the last header whose CRC matched */
 
 #ifdef BOARD_AP30
 /* Read-ahead for media_db_get() (issue #16). A library view walks every
@@ -92,11 +93,17 @@ static int verify_hdr(int which, const media_hdr_t *h)
 #define VBUF   buf
 #define VBYTES sizeof buf
 #endif
-    fs_file_t *f = fs_open_read(media_db_slot_path(which));
+    fs_file_t *f;
     uint32_t left = h->count * MEDIA_REC_BYTES, crc = 0;
     media_hdr_t hz = *h;
     long n;
 
+    /* Every library view opens the index. Stream it again only when the
+     * header differs from the last one that matched its CRC (a build takes a
+     * new seq): that pass was most of a view's time. */
+    if (memcmp(h, &s_ok, sizeof s_ok) == 0)
+        return 1;
+    f = fs_open_read(media_db_slot_path(which));
     if (f == 0)
         return 0;
     if (fs_seek(f, (long)MEDIA_HDR_BYTES) < 0) {
@@ -117,7 +124,10 @@ static int verify_hdr(int which, const media_hdr_t *h)
         return 0;
     hz.crc = 0;                        /* the CRC excludes its own field */
     crc = crc32(&hz, (uint32_t)sizeof hz, crc);
-    return crc == h->crc;
+    if (crc != h->crc)
+        return 0;
+    s_ok = *h;
+    return 1;
 }
 
 int media_db_begin(void *buf, uint32_t bytes)
