@@ -910,6 +910,10 @@ int usb_msc_run(const usb_lun_t *luns, unsigned nluns, int (*user_exit)(void),
         }
         s.lun = b[13];
         scsi(cbw, &luns[s.lun], rd_sectors, wr_sectors);
+        /* Configured until now: a bus reset that scsi() met (a WRITE's data
+         * phase, the CSW's halt wait) starts the 5 s from here, not from
+         * the session start, or it would drop to full speed at once. */
+        t0 = log_now_ms();
     }
     ret = s.exit;
 out:
