@@ -139,9 +139,10 @@ int ipc_b_start(const ipc_b_track_t *track, int fade_in)
 }
 
 /* Host mock: the AP decodes here, so there is no second decoder to feed. */
-void ipc_b_set_prescan(const codec_prescan_t *p)
+void ipc_b_set_prescan(const codec_prescan_t *p, const char *path)
 {
     (void)p;
+    (void)path;
 }
 
 void ipc_b_note_open_failed(const char *path, int rc)

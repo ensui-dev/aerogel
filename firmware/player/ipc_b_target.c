@@ -41,6 +41,8 @@ static int  s_eof_logged;           /* BEOF boundary already logged      */
  * Core B so its re-open can skip the header walk (BRNOMT-73). */
 static codec_prescan_t s_prescan;
 static int  s_prescan_valid;
+static uint32_t s_prescan_hash;     /* path the geometry describes       */
+static uint32_t path_hash32(const char *p);
 /* Boot preload: B has this track's file ring + codec open but has not been
  * told to RUN. ipc_b_start() consumes it when the path matches. */
 static int      s_preload_valid;
@@ -86,7 +88,6 @@ static void b_after_core_start(void)
     g_paused = 0;
     s_b_decodes = 0;
     s_eof_logged = 0;
-    s_prescan_valid = 0;
     s_preload_valid = 0;
     s_preload_hash = 0;
     g_eq = keep;
@@ -445,27 +446,33 @@ static int b_cmd_wait(uint32_t seq)
     return 0;
 }
 
-void ipc_b_set_prescan(const codec_prescan_t *p)
+void ipc_b_set_prescan(const codec_prescan_t *p, const char *path)
 {
-    if (p == 0) {
+    if (p == 0 || path == 0) {
         s_prescan_valid = 0;
         return;
     }
     s_prescan = *p;
+    s_prescan_hash = path_hash32(path);
     s_prescan_valid = 1;
 }
 
 /* Push the stored geometry to Core B. Called right before OPEN/NEXT so it
  * always describes the command that consumes it; IPC_C_PRE_VALID is written
- * LAST so B can never read a half-published set. */
-static void publish_prescan(void)
+ * LAST so B can never read a half-published set. The geometry outlives a
+ * stop and a Core B restart (a skip and a cold start both open the codec
+ * first, then stop/start B: dropping it there cost a ~0.65 s header walk),
+ * so it is only published for the file it was read from. */
+static void publish_prescan(const char *path)
 {
-    if (s_prescan_valid) {
+    int ok = s_prescan_valid && s_prescan_hash == path_hash32(path);
+
+    if (ok) {
         sh_set(IPC_C_PRE_MAXBLOCK, s_prescan.max_block);
         sh_set(IPC_C_PRE_CHANNELS, s_prescan.channels);
         sh_set(IPC_C_PRE_SEEKTABLE, (uint32_t)s_prescan.seektable_bytes);
     }
-    sh_set(IPC_C_PRE_VALID, s_prescan_valid ? 1u : 0u);
+    sh_set(IPC_C_PRE_VALID, ok ? 1u : 0u);
 }
 
 /* ---- Game Boy (player/ovl_abi.h OVL_ID_GB) -------------------------------- */
@@ -610,7 +617,7 @@ static int b_handoff(const char *path, int b_codec)
     }
 
     sh_set(IPC_C_RING, 0);
-    publish_prescan();
+    publish_prescan(path);
     CTRL[IPC_C_ARG] = id;
     dmb();
     seq = cmd_start(IPC_C_OPEN);
@@ -631,7 +638,7 @@ static int b_next_cmd(const char *path, uint32_t ring, uint32_t id)
     if (path == 0)
         return -1;
     sh_set(IPC_C_RING, ring);
-    publish_prescan();
+    publish_prescan(path);
     if (id < OVL_ID_FIRST)
         s_ovl_loaded = 0;                /* the resident codec takes the RAM */
     CTRL[IPC_C_ARG] = id;
@@ -873,7 +880,6 @@ int ipc_b_stop(void)
     bfs_close();
     g_paused = 0;
     s_eof_logged = 0;
-    s_prescan_valid = 0;
     s_preload_valid = 0;
     g_state = IPC_B_OFF;
     return 0;

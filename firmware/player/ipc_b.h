@@ -144,9 +144,10 @@ int ipc_b_start(const ipc_b_track_t *track, int fade_in);
 /* Publish the stream geometry the AP discovered while opening a track
  * (codec_t.prescan_info) so Core B's re-open can size its decode pool without
  * repeating the header walk — that walk sits inside the gapless boundary.
- * Copied here and pushed to Core B with the next OPEN/NEXT command. Pass NULL
- * to clear (non-FLAC or an open that shares nothing). */
-void ipc_b_set_prescan(const codec_prescan_t *p);
+ * Copied here and pushed to Core B with the next OPEN/NEXT command for that
+ * same `path` (any other file gets none). Pass NULL to clear (non-FLAC or an
+ * open that shares nothing). */
+void ipc_b_set_prescan(const codec_prescan_t *p, const char *path);
 
 /* Diagnostic: the player's own codec open failed for `path`. No command ever
  * reaches Core B in that case, so without this the field log shows nothing at
