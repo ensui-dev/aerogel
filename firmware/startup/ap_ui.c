@@ -2661,7 +2661,7 @@ void ap_ui_loop(void)
      * (field log: "resume: open failed" at 0.021 s). */
     for (;;) {
         unsigned now;
-        int cable;
+        int cable, in;
         int pev;
         int menu_now;
         int sampled = 0;
@@ -2729,14 +2729,14 @@ void ap_ui_loop(void)
 #endif
         cable = usb_cable();
 
-        if (sd_present() == s_sd_in) {
+        if ((in = sd_present()) == s_sd_in) {   /* one sample per pass */
             s_sd_cd_wait = 0;
         } else if (!s_sd_cd_wait) {
             s_sd_cd_wait = 1;           /* changed: wait until it holds */
             s_sd_cd_ms = now;
         } else if ((unsigned)(now - s_sd_cd_ms) >= SD_CD_MS) {
             s_sd_cd_wait = 0;           /* card inserted / removed */
-            s_sd_in = sd_present();
+            s_sd_in = in;               /* the state that held, not a new read */
             log_printf("sd: card %s", s_sd_in ? "in" : "out");
             if (s_sd_in)
                 panel_io_delay_ms(300);  /* let the contacts settle */
@@ -2757,6 +2757,8 @@ void ap_ui_loop(void)
             s_sd_retry_ms = now;
             sd_probe();
             log_printf("sd: retry %d: %s", s_sd_tries, s_sd);
+            if (sd_sectors())
+                s_sd_tries = 0;         /* back: a later loss gets all tries */
             if (!s_screen_off)
                 ui_invalidate_all();
         }
