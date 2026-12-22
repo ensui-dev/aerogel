@@ -1,6 +1,10 @@
 # Aerogel changelog
 
-## v1.7.0, 2026-12-22
+## v1.7.0-test1 (test build), 2026-12-22
+
+A test build: it works on our player, but the SD card wake fix and the USB
+changes need testing on more players and cards before v1.7.0. Please report
+how it goes.
 
 Update with the installer: **1. Install or update Aerogel**, then let it
 finish **Set up the SD card** (new `aerogel.apx`, `sort.ovl` and `codecs`).
