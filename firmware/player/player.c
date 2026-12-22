@@ -1172,10 +1172,22 @@ int player_load_list(const uint16_t *idx, int n, int start)
 
     if (idx == 0 || n <= 0 || s_resolve == 0)
         return PLAYER_ERR;
-    if (n > PLAYLIST_MAX)
-        n = PLAYLIST_MAX;
     if (start < 0)
         start = 0;
+    if (n > PLAYLIST_MAX) {
+        /* A list can hold more entries than the queue (All Songs: 1,170):
+         * keep PLAYLIST_MAX of them around the chosen one instead of the
+         * first PLAYLIST_MAX, which played entry 1,024 for any later tap. */
+        int skip = start - PLAYLIST_MAX / 2;
+
+        if (skip > n - PLAYLIST_MAX)
+            skip = n - PLAYLIST_MAX;
+        if (skip < 0)
+            skip = 0;
+        idx += skip;
+        start -= skip;
+        n = PLAYLIST_MAX;
+    }
     if (start >= n)
         start = n - 1;
 
