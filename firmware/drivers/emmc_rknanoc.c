@@ -631,7 +631,7 @@ static int sd_reinit(void)
     uint32_t sec = s_sd_sectors;
 
     sd_reinits++;
-    if (sd_try_init() == 0 && s_sd_sectors == sec)
+    if (sd_init() == 0 && s_sd_sectors == sec)   /* failed: clocks off too */
         return 0;
     s_sd_sectors = 0;
     return -1;
@@ -647,7 +647,9 @@ int sd_read(uint32_t lba, uint32_t count, void *buf)
         return sd_note(-30, lba, 'r');
     select_mmc(1);
     ret = block_read(s_sd_hc ? lba : lba << 9, count, buf);
-    if (ret && sd_reinit() == 0)
+    /* Note the failure that set the reinit off: the "sd: reinit" line shows
+     * it, also when the retry then succeeds (sd_note keeps only errors). */
+    if (sd_note(ret, lba, 'r') && sd_reinit() == 0)
         ret = block_read(s_sd_hc ? lba : lba << 9, count, buf);
     return sd_note(ret, lba, 'r');
 }
@@ -705,7 +707,7 @@ int sd_write(uint32_t lba, uint32_t count, const void *buf)
     if (!sd_present())
         return sd_note(-33, lba, 'w');
     ret = sd_write_once(lba, count, buf);
-    if (ret && sd_reinit() == 0)
+    if (sd_note(ret, lba, 'w') && sd_reinit() == 0)
         ret = sd_write_once(lba, count, buf);   /* whole sectors: safe to redo */
     return sd_note(ret, lba, 'w');
 }
