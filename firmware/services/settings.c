@@ -208,6 +208,16 @@ static int parse_line(char *line, settings_t *s)
     return 0;                   /* unknown key: ignored by design */
 }
 
+void *settings_field(settings_t *s, const char *key, unsigned *size)
+{
+    for (unsigned i = 0; i < KEY_COUNT; i++)
+        if (strcmp(key, k_keys[i].key) == 0) {
+            *size = k_keys[i].size;
+            return (char *)s + k_keys[i].off;
+        }
+    return NULL;
+}
+
 int settings_parse_text(const char *text, settings_t *s)
 {
     char line[SETTINGS_LINE_MAX];

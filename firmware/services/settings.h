@@ -54,6 +54,10 @@ void settings_defaults(settings_t *s);
 
 /* Helpers (pure, no I/O) — used by the UI and by host tests. */
 int settings_parse_text(const char *text, settings_t *s);      /* 0 or ERR */
+/* The store field for `key`: its address in `s` and *size = its text capacity
+ * (0 = an int field). NULL for an unknown key. */
+void *settings_field(settings_t *s, const char *key, unsigned *size);
+
 int settings_serialize_text(const settings_t *s, char *buf,
                             unsigned long cap);                /* length or ERR */
 

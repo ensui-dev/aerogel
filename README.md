@@ -69,14 +69,14 @@ whole list above works and has been tested on a v1.8.3 player. Each release
 is tested on the player before it ships.
 
 **Memory is nearly full.** The AP30 runs Aerogel from a few hundred KB of
-on-chip RAM, and after v1.6.0 this is what is left:
+on-chip RAM, and after v1.7.0 this is what is left:
 
 | Area | Size | Free |
 |---|---|---|
-| Main code (flashed) | 196 KB | about 1.6 KB |
-| Second code window (flashed) | 20 KB | about 90 bytes |
-| SD-card code (`aerogel.apx`) | 35 KB | about 420 bytes |
-| Working RAM | 245 KB | about 470 bytes |
+| Main code (flashed) | 196 KB | about 400 bytes |
+| Second code window (flashed) | 20 KB | about 16 bytes |
+| SD-card code (`aerogel.apx`) | 35 KB | about 130 bytes |
+| Working RAM | 245 KB | about 400 bytes |
 
 What this means going forward:
 
@@ -219,7 +219,8 @@ original ReChord README is in [docs/RECHORD-README.md](docs/RECHORD-README.md).
   [Tremor](https://gitlab.xiph.org/xiph/tremor) (BSD),
   [libopus](https://opus-codec.org) (BSD) and
   [libmad](https://www.underbit.com/products/mad/) (GPL-2.0-or-later) and
-  [Peanut-GB](https://github.com/deltabeard/Peanut-GB) (MIT, Game Boy).
+  [Walnut-CGB](https://github.com/Mr-PauI/Walnut-CGB) (MIT, Game Boy and Game Boy Color),
+  based on [Peanut-GB](https://github.com/deltabeard/Peanut-GB).
 - Earlier AP30 research: [nkahoang/hidizs-ap30-game-emu](https://github.com/nkahoang/hidizs-ap30-game-emu).
 
 Aerogel is licensed under the **GNU GPL v3.0** ([LICENSE](LICENSE)). It is

@@ -1,5 +1,48 @@
 # Aerogel changelog
 
+## v1.7.0, 2026-12-22
+
+Update with the installer: **1. Install or update Aerogel**, then let it
+finish **Set up the SD card** (new `aerogel.apx`, `sort.ovl` and `codecs`).
+For multi-disc albums, run **Settings → System → Rebuild index** once.
+
+### New
+
+- **Game Boy Color games** (`.gbc`) in Home → Games, with sound: all four
+  Game Boy sound channels in stereo, and the volume wheel works in games
+  (contributed by KGersio in #17, Walnut-CGB emulator).
+- **USB storage at high speed**: about 6 MB/s instead of 1 MB/s. If a
+  computer does not connect at high speed within 5 s, the player falls back
+  to full speed (contributed by junivillegas in #20).
+
+### Fixed
+
+- **The SD card no longer disappears when you wake the screen.** A short
+  glitch on the card-detect line made the player re-start a card that was
+  playing, which stopped the music and could leave the card unmounted until
+  a reboot. The line must now stay changed for a quarter second, and a card
+  that is in but did not mount is tried again.
+- **Multi-disc albums play disc by disc** (1-1, 1-2, ... 2-1) instead of
+  1-1, 2-1, 1-2. Aerogel reads the disc number (`DISCNUMBER`, ID3 `TPOS`,
+  MP4 `disk`). Run **Rebuild index** once so it reads your existing files.
+- **USB storage rides out a weak cable** instead of ending the session at the
+  first read error, which is a likely cause of the card not mounting on
+  Windows in #10 (contributed by ensui-dev in #14).
+- **Skipping FLAC tracks is faster**: about 50 ms instead of 0.65 s on files
+  with an embedded cover (contributed by junivillegas in #18).
+
+### Under the hood
+
+- The settings screen's link to the settings file is table-driven, which
+  frees about 1.1 KB of main code for the above.
+
+### Limitations
+
+- **Game Boy checkpoints made before v1.7.0 do not load** (the new emulator
+  saves a different state). In-game saves (`.sav`) are kept.
+- **Disc order needs disc tags.** Files without one sort as before.
+- **Memory is full again** (about 400 bytes of main code left).
+
 ## v1.6.0, 2026-12-18
 
 Update with the installer: **1. Install or update Aerogel**, then let it

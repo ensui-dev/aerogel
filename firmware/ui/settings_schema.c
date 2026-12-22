@@ -8,6 +8,7 @@
  * like the device users already know.
  */
 #include <stdio.h>
+#include <stddef.h>
 #include <string.h>
 
 #include "settings_schema.h"
@@ -303,129 +304,116 @@ const setting_schema_t *settings_schema_find(const char *name)
 /* ---- storage <-> view adapters (see settings_schema.h) ---------------- */
 #include <string.h>
 
+/* Two-valued settings: view int <-> store text. A stored value that is
+ * neither word reads as `def`. */
+typedef struct {
+    unsigned short view;
+    const char *key, *t1, *t0;
+    unsigned char def;
+} pair_map_t;
+#define PAIR(f, k, t1, t0, d) { offsetof(rechord_settings_t, f), k, t1, t0, d }
+static const pair_map_t k_pairs[] = {
+    PAIR(vol_orient, "vol_orient", "swapped", "normal", 0),
+    PAIR(hold_vol,   "hold_vol",   "seek",    "skip",   0),
+    PAIR(bt_level,   "bt_level",   "louder",  "standard", 1),
+    PAIR(hp_gain,    "gain",       "high",    "low",    0),
+    PAIR(files_sort, "sort",       "on",      "off",    1),
+    PAIR(hide_dot,   "hidden",     "hide",    "show",   1),
+    PAIR(vol_pct,    "vol_show",   "pct",     "db",     0),
+    PAIR(scrobble,   "scrobble",   "on",      "off",    0),
+    PAIR(clock_bar,  "clock",      "on",      "off",    1),
+    PAIR(lr_page,    "lr",         "page",    "open",   0),
+};
+#define PAIR_COUNT (sizeof k_pairs / sizeof k_pairs[0])
+
 void settings_view_from_store(const settings_t *in, rechord_settings_t *out)
 {
+    unsigned sz;
+
     settings_view_defaults(out);
     snprintf(out->theme, sizeof out->theme, "%s", in->theme);
     snprintf(out->theme_opts, sizeof out->theme_opts, "%s", in->theme_opts);
-    out->vol_orient = (strcmp(in->vol_orient, "swapped") == 0)
-                          ? VOL_ORIENT_SWAPPED : VOL_ORIENT_NORMAL;
-    out->hold_vol = (strcmp(in->hold_vol, "seek") == 0)
-                        ? HOLD_VOL_SEEK : HOLD_VOL_SKIP;
+    for (unsigned i = 0; i < PAIR_COUNT; i++) {
+        const pair_map_t *m = &k_pairs[i];
+        const char *t = settings_field((settings_t *)in, m->key, &sz);
+
+        *(int *)(void *)((char *)out + m->view) =
+            strcmp(t, m->t1) == 0 ? 1 : strcmp(t, m->t0) == 0 ? 0 : m->def;
+    }
     /* Named identifiers and the legacy 1..5 numbers both decode here. */
     out->dac_filter = dac_filter_index_from_text(in->dac_filter);
-    out->bt_level = (strcmp(in->bt_level, "standard") == 0) ? 0 : 1;
-    out->hp_gain = (strcmp(in->gain, "high") == 0) ? 1 : 0;
-    out->files_sort = strcmp(in->sort, "off") != 0;
-    out->hide_dot = (strcmp(in->hidden, "show") == 0) ? 0 : 1;
-    out->vol_pct = (strcmp(in->vol_show, "pct") == 0) ? 1 : 0;
     out->vol_step = (strcmp(in->vol_step, "10") == 0) ? 10
                   : (strcmp(in->vol_step, "5") == 0) ? 5 : 1;
     out->batt_show = (strcmp(in->battery, "icon") == 0) ? 1
                    : (strcmp(in->battery, "pct") == 0) ? 2 : 0;
-    out->scrobble = strcmp(in->scrobble, "on") == 0;
-    out->clock_bar = strcmp(in->clock, "off") != 0;
-    out->lr_page = strcmp(in->lr, "page") == 0;
-    /* ENUM-typed view fields decode the stored text through the schema's
-     * option tables; screen_off / auto_off are the exception (the store keeps
-     * them as plain integers, same unit) and validate by value instead. */
+    /* Schema fields: ENUM text decodes through the option table; the timers
+     * are ints in the store and are kept only if they are a listed option;
+     * brightness is clamped; browse is copied. */
     for (int si = 0; si < SETTING_KEY_COUNT; si++) {
         const setting_schema_t *sc = &setting_schema[si];
-        const char *txt = NULL;
-        int iv = 0;
-        int by_opt = 0;
-        if (strcmp(sc->name, "play") == 0)          { txt = in->play; }
-        else if (strcmp(sc->name, "usb") == 0)      { txt = in->usb; }
-        else if (strcmp(sc->name, "resume") == 0)   { txt = in->resume; }
-        else if (strcmp(sc->name, "strip") == 0)    { txt = in->strip; }
-        else if (strcmp(sc->name, "tags") == 0)     { txt = in->tags; }
-        else if (strcmp(sc->name, "cpu") == 0)      { txt = in->cpu; }
-        else if (strcmp(sc->name, "shuffle") == 0)     { txt = in->shuffle; }
-        else if (strcmp(sc->name, "repeat_mode") == 0) { txt = in->repeat_mode; }
-        else if (strcmp(sc->name, "fade") == 0)        { txt = in->fade; }
-        else if (strcmp(sc->name, "replaygain") == 0)  { txt = in->replaygain; }
-        else if (strcmp(sc->name, "brightness") == 0) {
-            iv = in->brightness;
-            if (iv < 1) iv = 1;
-            if (iv > 10) iv = 10;
-        }
-        else if (strcmp(sc->name, "screen_off") == 0) { iv = in->screen_off_min; by_opt = 1; }
-        else if (strcmp(sc->name, "auto_off") == 0)   { iv = in->auto_off_min;   by_opt = 1; }
-        else if (strcmp(sc->name, "volume") == 0)     { iv = in->volume; }
-        else if (strcmp(sc->name, "cursor") == 0)     { iv = in->cursor; }
-        else if (strcmp(sc->name, "browse") == 0) {
-            char *dst = (char *)((char *)out + sc->offset);
+        const char *f = settings_field((settings_t *)in, sc->name, &sz);
+        int *dst = (int *)(void *)((char *)out + sc->offset);
+        int iv;
+
+        if (f == NULL)
+            continue;
+        if (strcmp(sc->name, "browse") == 0) {
             memset(dst, 0, RECHORD_BROWSE_PATH_MAX);
-            snprintf(dst, RECHORD_BROWSE_PATH_MAX, "%s", in->browse);
+            snprintf((char *)dst, RECHORD_BROWSE_PATH_MAX, "%s", f);
             continue;
         }
-        if (txt != NULL) {
-            int *dst = (int *)((char *)out + sc->offset);
+        if (sz != 0) {
             *dst = 0;
             for (int i = 0; i < sc->u.e.count; i++)
-                if (strcmp(sc->u.e.opts[i].text, txt) == 0) { *dst = sc->u.e.opts[i].value; break; }
-        } else if (by_opt) {
-            int *dst = (int *)((char *)out + sc->offset);
+                if (strcmp(sc->u.e.opts[i].text, f) == 0) { *dst = sc->u.e.opts[i].value; break; }
+            continue;
+        }
+        iv = *(const int *)(const void *)f;
+        if (sc->kind == SETTING_KIND_ENUM) {
             for (int i = 0; i < sc->u.e.count; i++)
                 if (sc->u.e.opts[i].value == iv) { *dst = iv; break; }
-        } else {
-            int *dst = (int *)((char *)out + sc->offset);
-            *dst = iv;
+            continue;
         }
+        if (strcmp(sc->name, "brightness") == 0)
+            iv = iv < 1 ? 1 : iv > 10 ? 10 : iv;
+        *dst = iv;
     }
 }
 
 void settings_view_to_store(const rechord_settings_t *in, settings_t *out)
 {
+    unsigned sz;
+
     settings_defaults(out);
     snprintf(out->theme, sizeof out->theme, "%s", in->theme);
     snprintf(out->theme_opts, sizeof out->theme_opts, "%s", in->theme_opts);
-    snprintf(out->vol_orient, sizeof out->vol_orient, "%s",
-             in->vol_orient == VOL_ORIENT_SWAPPED ? "swapped" : "normal");
-    snprintf(out->hold_vol, sizeof out->hold_vol, "%s",
-             in->hold_vol == HOLD_VOL_SEEK ? "seek" : "skip");
+    for (unsigned i = 0; i < PAIR_COUNT; i++) {
+        const pair_map_t *m = &k_pairs[i];
+
+        strcpy((char *)settings_field(out, m->key, &sz),
+               *(const int *)(const void *)((const char *)in + m->view) ? m->t1 : m->t0);
+    }
     snprintf(out->dac_filter, sizeof out->dac_filter, "%s",
              dac_filter_get(in->dac_filter)->config);
-    snprintf(out->bt_level, sizeof out->bt_level, "%s",
-             in->bt_level ? "louder" : "standard");
-    snprintf(out->gain, sizeof out->gain, "%s", in->hp_gain ? "high" : "low");
-    snprintf(out->sort, sizeof out->sort, "%s", in->files_sort ? "on" : "off");
-    snprintf(out->hidden, sizeof out->hidden, "%s", in->hide_dot ? "hide" : "show");
-    snprintf(out->vol_show, sizeof out->vol_show, "%s", in->vol_pct ? "pct" : "db");
     snprintf(out->vol_step, sizeof out->vol_step, "%d", in->vol_step);
-    snprintf(out->battery, sizeof out->battery, "%s",
-             in->batt_show == 1 ? "icon" : in->batt_show == 2 ? "pct" : "both");
-    snprintf(out->scrobble, sizeof out->scrobble, "%s", in->scrobble ? "on" : "off");
-    snprintf(out->clock, sizeof out->clock, "%s", in->clock_bar ? "on" : "off");
-    snprintf(out->lr, sizeof out->lr, "%s", in->lr_page ? "page" : "open");
+    strcpy(out->battery, in->batt_show == 1 ? "icon" : in->batt_show == 2 ? "pct" : "both");
     for (int si = 0; si < SETTING_KEY_COUNT; si++) {
         const setting_schema_t *sc = &setting_schema[si];
-        const int *src = (const int *)((const char *)in + sc->offset);
-        if (strcmp(sc->name, "browse") == 0) {
-            snprintf(out->browse, sizeof out->browse, "%s",
-                     (const char *)in + sc->offset);
+        const int *src = (const int *)(const void *)((const char *)in + sc->offset);
+        char *f = (char *)settings_field(out, sc->name, &sz);
+
+        if (f == NULL)
             continue;
-        }
-        /* The store keeps the two timers as plain integers (not text), and
-         * the view value IS the option value: copy it across. */
-        if (strcmp(sc->name, "screen_off") == 0) { out->screen_off_min = *src; continue; }
-        if (strcmp(sc->name, "auto_off") == 0)   { out->auto_off_min = *src;   continue; }
-        if (sc->kind == SETTING_KIND_ENUM) {
+        if (strcmp(sc->name, "browse") == 0) {
+            snprintf(f, sz, "%s", (const char *)src);
+        } else if (sz == 0) {
+            *(int *)(void *)f = *src;     /* ints: the view value is the value */
+        } else {
             const char *txt = sc->u.e.count > 0 ? sc->u.e.opts[0].text : "";
+
             for (int i = 0; i < sc->u.e.count; i++)
                 if (sc->u.e.opts[i].value == *src) { txt = sc->u.e.opts[i].text; break; }
-            if (strcmp(sc->name, "play") == 0)       snprintf(out->play, sizeof out->play, "%s", txt);
-            else if (strcmp(sc->name, "usb") == 0)   snprintf(out->usb, sizeof out->usb, "%s", txt);
-            else if (strcmp(sc->name, "resume") == 0)snprintf(out->resume, sizeof out->resume, "%s", txt);
-            else if (strcmp(sc->name, "strip") == 0) snprintf(out->strip, sizeof out->strip, "%s", txt);
-            else if (strcmp(sc->name, "tags") == 0)  snprintf(out->tags, sizeof out->tags, "%s", txt);
-            else if (strcmp(sc->name, "cpu") == 0)   snprintf(out->cpu, sizeof out->cpu, "%s", txt);
-            else if (strcmp(sc->name, "shuffle") == 0)     snprintf(out->shuffle, sizeof out->shuffle, "%s", txt);
-            else if (strcmp(sc->name, "repeat_mode") == 0) snprintf(out->repeat_mode, sizeof out->repeat_mode, "%s", txt);
-            else if (strcmp(sc->name, "fade") == 0)        snprintf(out->fade, sizeof out->fade, "%s", txt);
-            else if (strcmp(sc->name, "replaygain") == 0)  snprintf(out->replaygain, sizeof out->replaygain, "%s", txt);
-        } else if (strcmp(sc->name, "brightness") == 0) out->brightness = *src;
-        else if (strcmp(sc->name, "volume") == 0)       out->volume = *src;
-        else if (strcmp(sc->name, "cursor") == 0)       out->cursor = *src;
+            snprintf(f, sz, "%s", txt);
+        }
     }
 }

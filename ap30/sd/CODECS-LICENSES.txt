@@ -12,9 +12,10 @@ corresponding source is in that repository.
               The GPL text is in the repository (firmware/ovl/aac/faad/COPYING).
   vorbis.bin  Tremor, Xiph.Org integer Vorbis decoder (BSD) -- text below
   opus.bin    libopus 1.5.2 (BSD) -- text below
-  gb.bin      Peanut-GB 1.3.0 Game Boy emulator (MIT), Copyright (c) 2018-2023
-              Mahyar Koshkouei; parts from SameBoy (MIT), Copyright (c)
-              2015-2019 Lior Halphon. MIT text: firmware/ovl/gb/peanut_gb/peanut_gb.h.
+  gb.bin      Walnut-CGB Game Boy / Game Boy Color emulator (MIT), Copyright (c)
+              2025-2026 Mr. Paul (Mr-PauI), based on Peanut-GB, Copyright (c)
+              2018-2023 Mahyar Koshkouei; parts from SameBoy (MIT), Copyright (c)
+              2015-2019 Lior Halphon. MIT text: firmware/ovl/gb/walnut_cgb/LICENSE.
   mp3.bin     libmad 0.15.1b MPEG audio decoder (GNU GPL version 2 or later)
               Copyright (C) 2000-2004 Underbit Technologies, Inc.
               The GPL text is in the repository (firmware/ovl/mp3/libmad/COPYING).
