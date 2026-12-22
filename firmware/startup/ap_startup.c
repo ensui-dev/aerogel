@@ -65,6 +65,14 @@ void PowerOn_Reset(void)
     *(volatile uint32_t *)0xE000E284u = 0xFFFFFFFFu;
     *(volatile uint32_t *)0xE000ED24u = 0;
     *(volatile uint32_t *)0xE000ED0Cu = 0x05FA0002u;
+#ifdef BOARD_AP30
+    /* Hold the system DMA controller (DMAC1) in reset before anything is
+     * zeroed or placed in RAM the boot loader used (CRU_SOFTRST1_CON bit 0,
+     * write-mask form; TRM sys_dma software reset). sd_probe() does it too,
+     * but only once the UI loop starts: with buffers or the stack above the
+     * code windows (0x03088000..) that is too late. Aerogel never uses it. */
+    *(volatile uint32_t *)0x401800C4u = 0x00010001u;
+#endif
     /* No .data copy here: the ROM already copied it (scatter row 1). Our
      * row 0 ends where the .data LMA begins, so that LMA is never loaded
      * (verdict #23: copying from it clobbered every initialized global). */
