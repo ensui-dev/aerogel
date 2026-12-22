@@ -46,11 +46,21 @@ enum {
 
 #define CHUNK_SECTORS 64u            /* 32 KiB staging buffer */
 
+/* ep_in() results other than 0 (done). */
+enum { IN_RESET = -1, IN_UNPLUG = -2, IN_TIMEOUT = -3, IN_ABORT = -4 };
+
+/* usb_msc_diag [23:20]: what a READ(10) data phase survived (see usb_msc.h). */
+#define DIAG_RD_RESET   0x00100000u  /* bus reset: command dropped, host re-sent it */
+#define DIAG_VBUS_DIP   0x00200000u  /* VBUS read low for less than 20 ms: ignored */
+#define DIAG_RD_TIMEOUT 0x00400000u  /* host stopped reading: bulk-in stalled, CSW 1 */
+#define DIAG_RD_ABORT   0x00800000u  /* host reset the bulk-in pipe or the BOT */
+
 static struct {
     uint32_t setup[2];
     uint8_t *out_buf;
     uint32_t out_len, out_got, mps, max_xfer;
     int setup_pending, out_done, in_halt, out_halt, configured, exit, dedicated;
+    int in_abort;                    /* host reset bulk-in: 1 CLEAR_FEATURE, 2 BOT reset */
     uint8_t sense_key[USB_MAX_LUNS], sense_asc[USB_MAX_LUNS], lun;
     unsigned nluns;
     int (*user_exit)(void);
@@ -93,6 +103,44 @@ static void wait_clear(unsigned off, uint32_t mask)
 {
     for (int i = 10001; i && (OTG(off) & mask); i--)
         rk_delay_us(1);
+}
+
+/* VBUS counts as gone only when it stays low for 20 ms. A single low sample
+ * (a marginal cable sagging under the load of a card read) is not an unplug;
+ * the reference fw1 doesn't end its session on one either. */
+static int vbus_gone(void)
+{
+    if (usb_cable())
+        return 0;
+    for (int i = 0; i < 20; i++) {
+        rk_delay_us(1000);
+        if (usb_cable()) {
+            usb_msc_diag |= DIAG_VBUS_DIP;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Drops whatever is queued on bulk-in, like the reference fw1 does when an
+ * IN transfer times out: stall the endpoint (optional here), flush the TX
+ * FIFOs and the IN token learning queue, and keep the session. */
+static void abort_bulk_in(int stall)
+{
+    if (stall) {
+        DIEPCTL(1) |= EP_STALL;
+        s.in_halt = 1;
+    }
+    if (DIEPCTL(1) & 0x80000000u) {                  /* EPEna: disable it */
+        DIEPCTL(1) |= 0x48000000u;                   /* EPDis | SNAK */
+        for (int i = 10000; i && !(DIEPINT(1) & 2u); i--)   /* EPDisbld */
+            rk_delay_us(1);
+    }
+    DIEPINT(1) = 0xFFu;
+    OTG(GRSTCTL) = 0x420u;                           /* flush all TX FIFOs */
+    wait_clear(GRSTCTL, 0x20u);
+    OTG(GRSTCTL) = 8u;                               /* IN token learning queue */
+    rk_delay_us(1);
 }
 
 /* Pops cnt bytes from the RX FIFO, keeping the first keep in dst. */
@@ -165,7 +213,12 @@ static void rx_drain(void)
     }
 }
 
-/* Synchronous IN transfer (also the EP0 data/status stage). 0 = done. */
+static void handle_setup(void);
+
+/* Synchronous IN transfer (also the EP0 data/status stage). 0 = done, else
+ * IN_*. While bulk-in waits, EP0 requests are answered: Windows recovers a
+ * failed bulk-in transaction with CLEAR_FEATURE(ENDPOINT_HALT) and, if that
+ * goes unanswered, escalates to a port reset. */
 static int ep_in(unsigned ep, const void *buf, uint32_t len)
 {
     const uint8_t *p = buf;
@@ -193,8 +246,18 @@ static int ep_in(unsigned ep, const void *buf, uint32_t len)
             return 0;
         }
         rx_drain();
-        if ((OTG(GINTSTS) & INT_RESET) || !usb_cable() || --tries == 0u)
-            return -1;
+        if (ep && s.setup_pending) {
+            s.setup_pending = 0;
+            handle_setup();
+            if (s.in_abort)
+                return IN_ABORT;
+        }
+        if (OTG(GINTSTS) & INT_RESET)
+            return IN_RESET;
+        if (vbus_gone())
+            return IN_UNPLUG;
+        if (--tries == 0u)
+            return IN_TIMEOUT;
         rk_delay_us(1);
     }
 }
@@ -242,8 +305,11 @@ static void handle_setup(void)
             n = 1;
             goto send;
         }
-        if (req == 0xFF && !(type & 0x80u) && wlen == 0u)   /* BOT reset */
+        if (req == 0xFF && !(type & 0x80u) && wlen == 0u) { /* BOT reset */
+            abort_bulk_in(0);
+            s.in_abort = 2;
             goto status;
+        }
         goto stall;
     }
     if (type & 0x60u)
@@ -262,6 +328,11 @@ static void handle_setup(void)
             int *halt = in ? &s.in_halt : &s.out_halt;
 
             if (req == 1) {
+                if (in) {                            /* host reset the pipe: */
+                    abort_bulk_in(0);                /* drop queued data */
+                    if (!s.in_abort)
+                        s.in_abort = 1;
+                }
                 *ctl = (*ctl & ~(EP_STALL | EP_D0PID)) | EP_D0PID;
                 *halt = 0;
             } else {
@@ -387,7 +458,7 @@ static void poll(void)
         s.setup_pending = 0;
         handle_setup();
     }
-    if (!usb_cable())
+    if (vbus_gone())
         s.exit = USB_EXIT_UNPLUG;
     if (!s.exit && s.user_exit && s.user_exit())
         s.exit = USB_EXIT_USER;
@@ -420,6 +491,8 @@ static void csw(uint32_t tag, uint32_t residue, uint8_t status)
 
     while (s.in_halt && !s.exit)
         poll();
+    if (s.exit || !s.configured)                     /* unplugged or bus reset */
+        return;
     ep_in(1, w, 13);
 }
 
@@ -438,6 +511,29 @@ static void fail(uint32_t tag, uint32_t dtl, uint8_t flags, uint8_t key, uint8_t
         }
     }
     csw(tag, dtl, 1);
+}
+
+/* A READ(10) data phase failed. Only a real unplug ends the session; the
+ * reference fw1 rides out the rest, and so must we, or Windows loses the
+ * volume on a cable that works with stock (issue #10). */
+static void read_abort(int e, uint32_t tag, uint32_t residue)
+{
+    if (e == IN_UNPLUG) {
+        s.exit = USB_EXIT_UNPLUG;
+        return;
+    }
+    if (e == IN_RESET) {             /* poll() runs bus_reset(); no CSW */
+        usb_msc_diag |= DIAG_RD_RESET;
+        return;
+    }
+    usb_msc_diag |= e == IN_TIMEOUT ? DIAG_RD_TIMEOUT : DIAG_RD_ABORT;
+    if (s.in_abort == 2)             /* BOT reset: this command is gone */
+        return;
+    s.sense_key[s.lun] = 0x0B;       /* ABORTED COMMAND, */
+    s.sense_asc[s.lun] = 0x4B;       /* data phase error: the host retries */
+    if (e == IN_TIMEOUT)
+        abort_bulk_in(1);            /* the host clears the stall, reads the CSW */
+    csw(tag, residue, 1);
 }
 
 static void put_be32(uint8_t *p, uint32_t v)
@@ -461,6 +557,7 @@ static void scsi(const uint32_t *cbw, const usb_lun_t *u, uint32_t *rd, uint32_t
     const void *data = r;
 
     usb_msc_diag = (usb_msc_diag & ~0xFFu) | cb[0];
+    s.in_abort = 0;
     if (buf == NULL) {                              /* scratch not held */
         fail(tag, dtl, flags, 3, 0x3A);
         return;
@@ -537,6 +634,8 @@ static void scsi(const uint32_t *cbw, const usb_lun_t *u, uint32_t *rd, uint32_t
             fail(tag, dtl, flags, 7, 0x27);          /* write protected */
             return;
         }
+        uint32_t done = 0;                           /* bytes sent before this chunk */
+
         while (cnt) {
             uint32_t k = cnt < CHUNK_SECTORS ? cnt : CHUNK_SECTORS, bytes = k << 9;
             uint8_t *p = (uint8_t *)buf;
@@ -548,10 +647,16 @@ static void scsi(const uint32_t *cbw, const usb_lun_t *u, uint32_t *rd, uint32_t
             for (uint32_t off = 0; off < bytes; ) {
                 uint32_t piece = bytes - off < s.max_xfer ? bytes - off : s.max_xfer;
 
-                if (write ? ep_out(p + off, piece) != (int)piece : ep_in(1, p + off, piece) != 0) {
-                    if (!write)
-                        s.exit = USB_EXIT_IO;
-                    return;
+                if (write) {
+                    if (ep_out(p + off, piece) != (int)piece)
+                        return;
+                } else {
+                    int e = ep_in(1, p + off, piece);
+
+                    if (e) {
+                        read_abort(e, tag, dtl - done - off);
+                        return;
+                    }
                 }
                 off += piece;
             }
@@ -560,6 +665,7 @@ static void scsi(const uint32_t *cbw, const usb_lun_t *u, uint32_t *rd, uint32_t
                 return;
             }
             *(write ? wr : rd) += k;
+            done += bytes;
             lba += k;
             cnt -= k;
         }
@@ -749,7 +855,7 @@ int usb_msc_run(const usb_lun_t *luns, unsigned nluns, int (*user_exit)(void),
     hw_on();
     core_init();
     for (int i = 0; !(OTG(GINTSTS) & INT_RESET); i++) {
-        if (!usb_cable()) {
+        if (vbus_gone()) {
             ret = USB_EXIT_UNPLUG;
             goto out;
         }
