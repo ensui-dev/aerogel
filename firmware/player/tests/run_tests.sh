@@ -70,6 +70,7 @@ $CC $CFLAGS -I.. -o .work/test_player_skip \
 # ReplayGain fixed-point helpers.
 $CC $CFLAGS -I.. -o .work/test_rg_math \
     test_rg_math.c ../rg_math.c -lm
+$CC $CFLAGS -I.. -o .work/test_prescan_slot test_prescan_slot.c
 
 # ReplayGain end-to-end through the player state machine + IPC mock sink.
 $CC $CFLAGS -I.. -o .work/test_player_replaygain \
@@ -125,6 +126,7 @@ $CC $CFLAGS -I.. -I../.. -o .work/test_ao_slots \
 .work/test_player_gapless
 .work/test_player_skip
 .work/test_rg_math
+.work/test_prescan_slot
 .work/test_player_replaygain
 .work/test_tags
 .work/test_codec_mp3

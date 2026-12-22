@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "ipc_b.h"
+#include "prescan_slot.h"
 #include "bfs.h"
 #include "eq_ipc.h"
 #include "ipc_shared.h"
@@ -39,10 +40,7 @@ static int  s_b_decodes;            /* 1 = Core B is the ring producer */
 static int  s_eof_logged;           /* BEOF boundary already logged      */
 /* Stream geometry for the next OPEN/NEXT (codec_t.prescan_info), pushed to
  * Core B so its re-open can skip the header walk (BRNOMT-73). */
-static codec_prescan_t s_prescan;
-static int  s_prescan_valid;
-static uint32_t s_prescan_hash;     /* path the geometry describes       */
-static uint32_t path_hash32(const char *p);
+static prescan_slot_t s_prescan;
 /* Boot preload: B has this track's file ring + codec open but has not been
  * told to RUN. ipc_b_start() consumes it when the path matches. */
 static int      s_preload_valid;
@@ -448,13 +446,7 @@ static int b_cmd_wait(uint32_t seq)
 
 void ipc_b_set_prescan(const codec_prescan_t *p, const char *path)
 {
-    if (p == 0 || path == 0) {
-        s_prescan_valid = 0;
-        return;
-    }
-    s_prescan = *p;
-    s_prescan_hash = path_hash32(path);
-    s_prescan_valid = 1;
+    prescan_slot_set(&s_prescan, p, path);
 }
 
 /* Push the stored geometry to Core B. Called right before OPEN/NEXT so it
@@ -465,14 +457,14 @@ void ipc_b_set_prescan(const codec_prescan_t *p, const char *path)
  * so it is only published for the file it was read from. */
 static void publish_prescan(const char *path)
 {
-    int ok = s_prescan_valid && s_prescan_hash == path_hash32(path);
+    const codec_prescan_t *g = prescan_slot_get(&s_prescan, path);
 
-    if (ok) {
-        sh_set(IPC_C_PRE_MAXBLOCK, s_prescan.max_block);
-        sh_set(IPC_C_PRE_CHANNELS, s_prescan.channels);
-        sh_set(IPC_C_PRE_SEEKTABLE, (uint32_t)s_prescan.seektable_bytes);
+    if (g != 0) {
+        sh_set(IPC_C_PRE_MAXBLOCK, g->max_block);
+        sh_set(IPC_C_PRE_CHANNELS, g->channels);
+        sh_set(IPC_C_PRE_SEEKTABLE, (uint32_t)g->seektable_bytes);
     }
-    sh_set(IPC_C_PRE_VALID, ok ? 1u : 0u);
+    sh_set(IPC_C_PRE_VALID, g != 0 ? 1u : 0u);
 }
 
 /* ---- Game Boy (player/ovl_abi.h OVL_ID_GB) -------------------------------- */
@@ -676,7 +668,7 @@ int ipc_b_init(void)
     g_paused = 0;
     g_volume_db = 0;
     s_b_decodes = 0;
-    s_prescan_valid = 0;
+    s_prescan.valid = 0;
     s_preload_valid = 0;
     s_preload_hash = 0;
     g_eq_valid = 0;
@@ -688,13 +680,7 @@ int ipc_b_init(void)
 /* FNV-1a: the preload only needs to recognize the same path, not store it. */
 static uint32_t path_hash32(const char *p)
 {
-    uint32_t h = 2166136261u;
-
-    while (p != 0 && *p != '\0') {
-        h ^= (uint8_t)*p++;
-        h *= 16777619u;
-    }
-    return h;
+    return prescan_slot_hash(p);
 }
 
 int ipc_b_preload(const ipc_b_track_t *track)
