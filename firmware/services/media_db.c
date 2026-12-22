@@ -300,11 +300,17 @@ int media_db_get(uint32_t i, media_rec_t *out)
         uint32_t off = MEDIA_HDR_BYTES + i * MEDIA_REC_BYTES;
 
         if (off < s_ra_off || off + MEDIA_REC_BYTES > s_ra_off + s_ra_len) {
+            /* A whole window for a walk (record 0, or the one after the
+             * window), 1 KiB for a record out of order: the rows of a sorted
+             * list each cost a 16 KiB read before. */
+            uint32_t want = (i == 0u || (off >= s_ra_off &&
+                             off <= s_ra_off + s_ra_len)) ? RA_BYTES : 1024u;
+
             s_ra_len = 0;
             s_ra_off = off & ~511u;     /* sector-aligned: bulk reads */
             if (fs_seek(s_rd, (long)s_ra_off) < 0)
                 return FS_ERR_IO;
-            n = fs_read(s_rd, RA_BUF, RA_BYTES);
+            n = fs_read(s_rd, RA_BUF, want);
             if (n < (long)(off - s_ra_off + MEDIA_REC_BYTES))
                 return FS_ERR_IO;
             s_ra_len = (uint32_t)n;
