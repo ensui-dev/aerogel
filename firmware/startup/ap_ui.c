@@ -109,6 +109,10 @@ static int s_sd_in = -1;
 #define SD_CD_MS     250u
 #define SD_RETRY_MS  2000u
 #define SD_RETRIES   5
+extern unsigned sd_reinits;
+extern int sd_last_err;
+extern uint32_t sd_last_lba;
+static unsigned s_sd_reinits;
 static unsigned s_sd_cd_ms, s_sd_retry_ms;
 static unsigned char s_sd_cd_wait, s_sd_tries;
 static int s_volume_seen;            /* last volume persisted (see loop) */
@@ -2732,7 +2736,13 @@ void ap_ui_loop(void)
             if (!s_screen_off)
                 ui_invalidate_all();
         }
-        if (s_sd_in == 1 && sd_sectors() == 0u && s_sd_tries < SD_RETRIES &&
+    if (sd_reinits != s_sd_reinits) {     /* the driver re-set-up the card */
+        s_sd_reinits = sd_reinits;
+        log_printf("sd: reinit %u (err %d @%lu): %s", s_sd_reinits,
+                   sd_last_err, (unsigned long)sd_last_lba,
+                   sd_sectors() ? "ok" : "lost");
+    }
+    if (s_sd_in == 1 && sd_sectors() == 0u && s_sd_tries < SD_RETRIES &&
             (unsigned)(now - s_sd_retry_ms) >= SD_RETRY_MS) {
             s_sd_tries++;
             s_sd_retry_ms = now;

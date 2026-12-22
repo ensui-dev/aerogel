@@ -618,31 +618,49 @@ static int sd_note(int ret, uint32_t lba, char op)
     return ret;
 }
 
+/* A card that browns out for a moment (the backlight switching on at a
+ * wake is the suspect) drops back to idle and forgets its address: card
+ * detect still reads "in", but every command after that fails until the card
+ * is set up again. One failed transfer re-initialises the SAME card (same
+ * size) and the caller retries once; a card that will not come back reads as
+ * unmounted, which the UI's SD watcher then re-probes. */
+unsigned sd_reinits;
+
+static int sd_reinit(void)
+{
+    uint32_t sec = s_sd_sectors;
+
+    sd_reinits++;
+    if (sd_try_init() == 0 && s_sd_sectors == sec)
+        return 0;
+    s_sd_sectors = 0;
+    return -1;
+}
+
 int sd_read(uint32_t lba, uint32_t count, void *buf)
 {
+    int ret;
+
     if (count == 0u)
         return 0;
     if (!s_sd_sectors || lba + count < lba || lba + count > s_sd_sectors)
         return sd_note(-30, lba, 'r');
     select_mmc(1);
-    return sd_note(block_read(s_sd_hc ? lba : lba << 9, count, buf), lba, 'r');
+    ret = block_read(s_sd_hc ? lba : lba << 9, count, buf);
+    if (ret && sd_reinit() == 0)
+        ret = block_read(s_sd_hc ? lba : lba << 9, count, buf);
+    return sd_note(ret, lba, 'r');
 }
 
 #ifdef BOARD_AP30
 /* SD block write (CMD24/CMD25 + CMD12), then CMD13 until the card is back in
  * TRAN. The AP30's internal storage (an SD NAND on the EMMC host) has no
  * driver yet, so Aerogel keeps its files on the card. Bounds = the card. */
-int sd_write(uint32_t lba, uint32_t count, const void *buf)
+static int sd_write_once(uint32_t lba, uint32_t count, const void *buf)
 {
     uint32_t arg, i;
     int ret, r;
 
-    if (count == 0u)
-        return 0;
-    if (!s_sd_sectors || lba + count < lba || lba + count > s_sd_sectors)
-        return sd_note(-30, lba, 'w');
-    if (!sd_present())
-        return sd_note(-33, lba, 'w');
     select_mmc(1);
     clk_gate(0x6B, 1);
     arg = s_sd_hc ? lba : lba << 9;
@@ -673,6 +691,22 @@ int sd_write(uint32_t lba, uint32_t count, const void *buf)
         delay_us(10);
     }
     clk_gate(0x6B, 0);
+    return ret;
+}
+
+int sd_write(uint32_t lba, uint32_t count, const void *buf)
+{
+    int ret;
+
+    if (count == 0u)
+        return 0;
+    if (!s_sd_sectors || lba + count < lba || lba + count > s_sd_sectors)
+        return sd_note(-30, lba, 'w');
+    if (!sd_present())
+        return sd_note(-33, lba, 'w');
+    ret = sd_write_once(lba, count, buf);
+    if (ret && sd_reinit() == 0)
+        ret = sd_write_once(lba, count, buf);   /* whole sectors: safe to redo */
     return sd_note(ret, lba, 'w');
 }
 #endif
